@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { Question } from "./question.js";
 
-export const startAttemptSchema = z
-  .object({
+export const startAttemptSchema = z.union([
+  z.object({
     requestId: z.string().uuid(),
     chapters: z
       .array(z.string().trim().min(1).max(120))
@@ -10,10 +10,16 @@ export const startAttemptSchema = z
       .max(100)
       .refine((values) => new Set(values).size === values.length),
     count: z.number().int().min(1).max(180),
-    durationMinutes: z.number().int().min(1).max(240),
+    durationMinutes: z.number().int().min(1).max(240).optional(),
+    mode: z.enum(["exam", "tutor"]).optional(),
     filter: z.enum(["all", "new", "incorrect", "saved"]).optional(),
   })
-  .strict();
+  .strict(),
+  z.object({
+    requestId: z.string().uuid(),
+    preset: z.union([z.enum(["mini", "paper-1", "paper-2"]), z.string().uuid()]),
+  }).strict(),
+]);
 
 export const answerMutationSchema = z
   .object({
@@ -40,11 +46,17 @@ export type Attempt = {
   version: number;
   status: "active" | "submitted";
   createdAt: number;
-  deadline: number;
+  deadline: number | null;
   submittedAt: number | null;
   questions: Question[];
   answers: Record<string, number>;
+  answeredAt?: Record<string, number>;
   flags: string[];
+  mode?: "exam" | "tutor";
+  title?: string;
+  mockId?: string;
+  calculator?: boolean;
+  ranked?: boolean;
 };
 
 export function attemptView(attempt: Attempt, now: number) {
@@ -52,6 +64,7 @@ export function attemptView(attempt: Attempt, now: number) {
     questions,
     requestId: _requestId,
     fingerprint: _fingerprint,
+    answeredAt: _answeredAt,
     ...state
   } = attempt;
   return {
@@ -64,7 +77,8 @@ export function attemptView(attempt: Attempt, now: number) {
         chapter,
         stem,
         options,
-        ...(attempt.status === "submitted" ? { correct, explanation } : {}),
+        ...(attempt.status === "submitted" || (attempt.mode === "tutor" && attempt.answers[id] !== undefined)
+          ? { correct, explanation } : {}),
       }),
     ),
     ...(attempt.status === "submitted"

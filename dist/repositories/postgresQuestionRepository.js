@@ -31,8 +31,8 @@ export async function insertReport(client, report) {
 }
 export function createPostgresQuestionRepository(pool) {
     return {
-        async listQuestions(publishedOnly = false) {
-            const result = await pool.query(`SELECT ${questionColumns} FROM questions${publishedOnly ? " WHERE published = true" : ""} ORDER BY sequence`);
+        async listQuestions(publishedOnly = false, limited = false) {
+            const result = await pool.query(`SELECT ${questionColumns} FROM questions${limited ? " WHERE published = true AND sequence % 5 = 1" : publishedOnly ? " WHERE published = true" : ""} ORDER BY sequence`);
             return result.rows.map(toQuestion);
         },
         async listPracticeQuestions(chapter, limited = false) {

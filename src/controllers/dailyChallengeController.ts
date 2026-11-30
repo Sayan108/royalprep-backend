@@ -5,6 +5,7 @@ import { createDailyChallengeRepository, DailyExpired, DailyInvalidAnswer, Daily
 const answersSchema = z
   .object({
     answers: z.record(z.string().min(1), z.number().int().min(0).max(4)),
+    flags: z.array(z.string().min(1)).max(100).refine(ids => new Set(ids).size === ids.length).optional(),
   })
   .strict();
 const challengeSchema = z
@@ -16,17 +17,31 @@ const challengeSchema = z
   })
   .strict();
 const today = (kind: "quiz" | "mock") => new Date(Date.now() - (kind === "mock" ? 21_600_000 : 0)).toISOString().slice(0, 10);
+const calendarEnd = (from: string) => new Date(Date.parse(from + "T00:00:00Z") + 13 * 86_400_000).toISOString().slice(0, 10);
+const calendarInput = z.object({
+  days: z.array(z.object({
+    date: z.string().date(),
+    chapters: z.array(z.string().min(1).max(30)).length(2).refine(codes => codes[0] !== codes[1]),
+  }).strict()).min(1).max(14),
+}).strict().refine(value => new Set(value.days.map(day => day.date)).size === value.days.length);
 
 export function createDailyChallengeController(
   repository: ReturnType<typeof createDailyChallengeRepository>,
 ) {
   const owner = (res: Parameters<RequestHandler>[1]) =>
     (res.locals.student as { email: string }).email;
+  const dateFor = (kind: "quiz" | "mock", raw: unknown) => {
+    if (kind === "quiz" || raw === undefined) return today(kind);
+    const parsed = z.string().date().safeParse(raw);
+    return parsed.success && parsed.data <= today(kind) ? parsed.data : undefined;
+  };
   const get =
     (kind: "quiz" | "mock"): RequestHandler =>
-    async (_req, res) => {
+    async (req, res) => {
       try {
-        res.json(await repository.get(kind, today(kind), owner(res)));
+        const date = dateFor(kind, req.query.date);
+        if (!date) { res.status(404).json({ error: "Daily Mock not found." }); return; }
+        res.json(await repository.get(kind, date, owner(res), date === today(kind)));
       } catch (error) {
         if (!(error instanceof DailyUnavailable)) throw error;
         res.status(404).json({ error: error.message });
@@ -41,9 +56,9 @@ export function createDailyChallengeController(
         return;
       }
       try {
-        res.json(
-            await repository.submit(kind, today(kind), owner(res), parsed.data.answers),
-        );
+        const date = dateFor(kind, req.query.date);
+        if (!date) { res.status(404).json({ error: "Daily Mock not found." }); return; }
+        res.json(await repository.submit(kind, date, owner(res), parsed.data.answers));
       } catch (error) {
         if (error instanceof DailyInvalidAnswer) {
           res.status(422).json({ error: "Choose an available answer for each question." });
@@ -59,7 +74,9 @@ export function createDailyChallengeController(
   const save = (kind: "quiz" | "mock"): RequestHandler => async (req, res) => {
     const parsed = answersSchema.safeParse(req.body);
     if (!parsed.success) { res.status(422).json({ error: "Provide valid answers." }); return; }
-    try { await repository.save(kind, today(kind), owner(res), parsed.data.answers); res.json({ ok: true }); }
+    const date = dateFor(kind, req.query.date);
+    if (!date) { res.status(404).json({ error: "Daily Mock not found." }); return; }
+    try { await repository.save(kind, date, owner(res), parsed.data.answers, kind === "mock" ? parsed.data.flags : undefined); res.json({ ok: true }); }
     catch (error) {
       if (error instanceof DailyInvalidAnswer || error instanceof DailyExpired || error instanceof DailyUnavailable) {
         res.status(error instanceof DailyExpired ? 409 : 422).json({ error: error.message || "Choose valid answers." }); return;
@@ -77,19 +94,49 @@ export function createDailyChallengeController(
   };
   const adminList: RequestHandler = async (_req, res) =>
     res.json(await repository.adminChallenges());
+  const overview: RequestHandler = async (_req, res) => {
+    try { res.json(await repository.overview(today("mock"), owner(res))); }
+    catch (error) {
+      if (!(error instanceof DailyUnavailable)) throw error;
+      res.status(404).json({ error: error.message });
+    }
+  };
+  const calendar: RequestHandler = async (_req, res) => {
+    const from = today("mock");
+    res.json(await repository.calendar(from, calendarEnd(from)));
+  };
+  const saveCalendar: RequestHandler = async (req, res) => {
+    const parsed = calendarInput.safeParse(req.body);
+    const from = today("mock");
+    if (!parsed.success || parsed.data.days.some(day => day.date < from || day.date > calendarEnd(from))) {
+      res.status(422).json({ error: "Choose two different chapters for each selected date in the next 14 days." });
+      return;
+    }
+    try {
+      await repository.saveCalendar(parsed.data.days);
+      res.json(await repository.calendar(from, calendarEnd(from)));
+    } catch (error) {
+      if (!(error instanceof DailyExpired || error instanceof DailyUnavailable)) throw error;
+      res.status(error instanceof DailyExpired ? 409 : 422).json({ error: error.message });
+    }
+  };
   const adminSave: RequestHandler = async (req, res) => {
     const parsed = challengeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(422).json({ error: "Provide a valid dated challenge." });
       return;
     }
-    await repository.saveChallenge(
+    try { await repository.saveChallenge(
       parsed.data.date,
       parsed.data.kind,
       parsed.data.questionIds,
       parsed.data.durationMinutes,
     );
-    res.json(parsed.data);
+    res.json({ ...parsed.data, ...(parsed.data.kind === "mock" ? { durationMinutes: parsed.data.questionIds.length } : {}) });
+    } catch (error) {
+      if (!(error instanceof DailyExpired || error instanceof DailyInvalidAnswer)) throw error;
+      res.status(error instanceof DailyExpired ? 409 : 422).json({ error: error.message });
+    }
   };
   return {
     quiz: get("quiz"),
@@ -99,6 +146,9 @@ export function createDailyChallengeController(
     saveQuiz: save("quiz"),
     saveMock: save("mock"),
     leaderboard,
+    overview,
+    calendar,
+    saveCalendar,
     adminList,
     adminSave,
   };

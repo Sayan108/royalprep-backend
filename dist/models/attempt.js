@@ -1,17 +1,23 @@
 import { z } from "zod";
-export const startAttemptSchema = z
-    .object({
-    requestId: z.string().uuid(),
-    chapters: z
-        .array(z.string().trim().min(1).max(120))
-        .min(1)
-        .max(100)
-        .refine((values) => new Set(values).size === values.length),
-    count: z.number().int().min(1).max(180),
-    durationMinutes: z.number().int().min(1).max(240),
-    filter: z.enum(["all", "new", "incorrect", "saved"]).optional(),
-})
-    .strict();
+export const startAttemptSchema = z.union([
+    z.object({
+        requestId: z.string().uuid(),
+        chapters: z
+            .array(z.string().trim().min(1).max(120))
+            .min(1)
+            .max(100)
+            .refine((values) => new Set(values).size === values.length),
+        count: z.number().int().min(1).max(180),
+        durationMinutes: z.number().int().min(1).max(240).optional(),
+        mode: z.enum(["exam", "tutor"]).optional(),
+        filter: z.enum(["all", "new", "incorrect", "saved"]).optional(),
+    })
+        .strict(),
+    z.object({
+        requestId: z.string().uuid(),
+        preset: z.union([z.enum(["mini", "paper-1", "paper-2"]), z.string().uuid()]),
+    }).strict(),
+]);
 export const answerMutationSchema = z
     .object({
     expectedVersion: z.number().int().positive(),
@@ -28,7 +34,7 @@ export const submitSchema = z
     .object({ expectedVersion: z.number().int().positive() })
     .strict();
 export function attemptView(attempt, now) {
-    const { questions, requestId: _requestId, fingerprint: _fingerprint, ...state } = attempt;
+    const { questions, requestId: _requestId, fingerprint: _fingerprint, answeredAt: _answeredAt, ...state } = attempt;
     return {
         ...state,
         serverTime: now,
@@ -38,7 +44,8 @@ export function attemptView(attempt, now) {
             chapter,
             stem,
             options,
-            ...(attempt.status === "submitted" ? { correct, explanation } : {}),
+            ...(attempt.status === "submitted" || (attempt.mode === "tutor" && attempt.answers[id] !== undefined)
+                ? { correct, explanation } : {}),
         })),
         ...(attempt.status === "submitted"
             ? {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { renderRevisionPack } from "../services/handoverLearning.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 const sourceSchema = z.enum(["recall", "fawzia"]);
 const filterSchema = z.object({
     source: sourceSchema,
@@ -11,7 +12,7 @@ const filterSchema = z.object({
 export function createHandoverLearningController(pool) {
     const packs = async (_req, res) => {
         const result = await pool.query('SELECT chapter_code AS "chapterCode",title FROM handover_revision_packs ORDER BY chapter_code');
-        res.json(result.rows);
+        res.json(orderedChapters(result.rows.map(pack => ({ ...pack, ...chapterPlacement(pack.title, pack.chapterCode) }))));
     };
     const pack = async (req, res) => {
         if (typeof req.params.code !== "string" || req.params.code.length > 64) {
@@ -40,7 +41,7 @@ export function createHandoverLearningController(pool) {
             res.status(503).json({ error: "Recall catalog is not available." });
             return;
         }
-        res.json({ chapters: chapters.rows, sittings: catalog.rows[0].sittings });
+        res.json({ chapters: orderedChapters(chapters.rows.map(chapter => ({ ...chapter, ...chapterPlacement(chapter.title, chapter.code) }))), sittings: catalog.rows[0].sittings });
     };
     const recalls = async (req, res) => {
         const parsed = filterSchema.safeParse(req.query);

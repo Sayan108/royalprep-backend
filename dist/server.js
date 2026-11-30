@@ -34,6 +34,8 @@ await postgres.query("SELECT 1 FROM student_practice_answers LIMIT 0");
 await postgres.query("SELECT 1 FROM student_question_bookmarks LIMIT 0");
 await postgres.query("SELECT started_at, score, total FROM daily_quiz_attempts LIMIT 0");
 await postgres.query("SELECT started_at, total FROM daily_mock_results LIMIT 0");
+await postgres.query("SELECT chapter_codes FROM daily_challenges LIMIT 0");
+await postgres.query("SELECT 1 FROM mock_blueprints LIMIT 0");
 await postgres.query("SELECT 1 FROM student_profiles LIMIT 0");
 await postgres.query("SELECT 1 FROM student_payment_orders LIMIT 0");
 if (chapterNotesEnabled) {

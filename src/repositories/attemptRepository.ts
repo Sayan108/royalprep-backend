@@ -5,6 +5,10 @@ export class AttemptNotFound extends Error {}
 
 export function createAttemptRepository(pool: Pool) {
   return {
+    async history(owner: string): Promise<Attempt[]> {
+      const result = await pool.query<{ payload: Attempt }>("SELECT payload FROM custom_attempts WHERE owner_email=$1", [owner]);
+      return result.rows.map(row => row.payload);
+    },
     async findRequest(
       owner: string,
       requestId: string,

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RequestHandler } from "express";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 import type { Pool } from "pg";
 import { z } from "zod";
 import type { ChapterContent } from "../models/chapter.js";
@@ -43,9 +44,10 @@ export function createStudentStudyController(pool: Pool, ai?: { key: string; mod
   }
   const catalog: RequestHandler = async (_req, res) => {
     const { notes } = await noteIndex();
-    res.json(notes.map(item => ({
+    res.json(orderedChapters(notes.map(item => ({
       id: item.id, title: item.content.title, practiceChapter: item.content.practiceChapter, ...item.content.catalog,
-    })).sort((a, b) => (a.code ?? a.title).localeCompare(b.code ?? b.title)));
+      ...chapterPlacement(item.content.practiceChapter || item.content.title, item.content.catalog?.code),
+    })).sort((a, b) => (a.code ?? a.title).localeCompare(b.code ?? b.title))));
   };
   const sample: RequestHandler = async (req, res) => {
     const { notes } = await noteIndex();

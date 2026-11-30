@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { attemptView } from "../models/attempt.js";
 import { handoverId } from "../services/handoverId.js";
+import { chapterPlacement } from "../services/syllabus.js";
 const day = 86_400_000;
 const week = day * 7;
 export function grandMockWindow(now = Date.now()) {
@@ -35,15 +36,18 @@ export function createGrandMockController(pool) {
             await client.query("BEGIN");
             let paper = (await client.query("SELECT questions FROM grand_mock_events WHERE event_date=$1", [schedule.date])).rows[0];
             if (!paper) {
-                const bank = await client.query(`SELECT q.id,q.version,q.chapter,q.stem,q.options,q.correct,q.explanation,q.published
-           FROM questions q JOIN handover_question_sources s ON s.question_id=q.id
-           WHERE q.published=true AND s.content->>'chapter' LIKE 'P1-%' ORDER BY q.id`);
-                if (bank.rows.length < 180) {
+                const bank = await client.query(`SELECT q.id,q.version,q.chapter,q.stem,q.options,q.correct,q.explanation,q.published,s.content->>'chapter' AS "chapterCode"
+           FROM questions q LEFT JOIN handover_question_sources s ON s.question_id=q.id WHERE q.published=true ORDER BY q.id`);
+                const paperOne = bank.rows.flatMap(({ chapterCode, ...question }) => {
+                    const placement = chapterPlacement(question.chapter) ?? chapterPlacement(question.chapter, chapterCode ?? undefined);
+                    return placement?.paper === 1 ? [question] : [];
+                });
+                if (paperOne.length < 180) {
                     await client.query("ROLLBACK");
                     res.status(503).json({ error: "A full Paper 1 bank is needed to open the Grand Mock." });
                     return;
                 }
-                const ranked = bank.rows.map(question => ({ question, order: createHash("sha256").update(schedule.date + question.id).digest("hex") }));
+                const ranked = paperOne.map(question => ({ question, order: createHash("sha256").update(schedule.date + question.id).digest("hex") }));
                 const questions = ranked.sort((a, b) => a.order.localeCompare(b.order)).slice(0, 180).map(item => item.question);
                 await client.query("INSERT INTO grand_mock_events (event_date,questions) VALUES ($1,$2::jsonb) ON CONFLICT (event_date) DO NOTHING", [schedule.date, JSON.stringify(questions)]);
                 paper = (await client.query("SELECT questions FROM grand_mock_events WHERE event_date=$1", [schedule.date])).rows[0];
@@ -74,12 +78,12 @@ export function createGrandMockController(pool) {
         const rows = await pool.query(`SELECT a.payload,e.owner_email AS email,p.name,p.nickname,p.show_real_name,p.country FROM grand_mock_entries e
        JOIN custom_attempts a ON a.id=e.attempt_id LEFT JOIN student_profiles p ON p.email=e.owner_email
        JOIN student_accounts u ON u.email=e.owner_email WHERE e.event_date=$1 AND u.deleted_at IS NULL`, [schedule.date]);
-        const ranked = rows.rows.filter(row => row.payload.status === "submitted" || row.payload.deadline <= now).map(row => ({
+        const ranked = rows.rows.filter(row => row.payload.status === "submitted" || (row.payload.deadline !== null && row.payload.deadline <= now)).map(row => ({
             student: row.show_real_name && row.name ? row.name : row.nickname || `Surgeon ${handoverId("rank:" + row.payload.requestId).slice(0, 6).toUpperCase()}`,
             country: row.country,
             isMe: res.locals.student?.email === row.email,
             score: row.payload.questions.filter(question => row.payload.answers[question.id] === question.correct).length,
-            seconds: Math.max(0, Math.round(((row.payload.submittedAt ?? row.payload.deadline) - row.payload.createdAt) / 1000)),
+            seconds: Math.max(0, Math.round(((row.payload.submittedAt ?? row.payload.deadline ?? now) - row.payload.createdAt) / 1000)),
         })).sort((a, b) => b.score - a.score || a.seconds - b.seconds);
         let previousRank = 0;
         const board = ranked.map((entry, index) => {
@@ -91,5 +95,14 @@ export function createGrandMockController(pool) {
         const me = board.find(row => row.isMe);
         res.json({ candidates: board.length, rows: board.slice(0, 100), me: me ?? null, percentile: me ? Math.round((board.length - me.rank) / Math.max(1, board.length - 1) * 100) || (board.length === 1 ? 100 : 0) : null });
     };
-    return { info, start, leaderboard };
+    const calendar = async (_req, res) => {
+        const now = Date.now();
+        const current = grandMockWindow(now);
+        const first = now < current.closesAt ? current.opensAt : current.nextOpensAt;
+        const events = Array.from({ length: 4 }, (_, index) => grandMockWindow(first + index * week));
+        const result = await pool.query("SELECT to_char(event_date, 'YYYY-MM-DD') AS date, count(*) AS count FROM grand_mock_entries WHERE event_date BETWEEN $1 AND $2 GROUP BY event_date", [events[0].date, events[events.length - 1].date]);
+        const entries = new Map(result.rows.map(row => [row.date, Number(row.count)]));
+        res.json(events.map(event => ({ ...event, count: 180, entries: entries.get(event.date) ?? 0 })));
+    };
+    return { info, start, leaderboard, calendar };
 }

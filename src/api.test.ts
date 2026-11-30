@@ -79,6 +79,13 @@ async function createTestApi(t: TestContext, config: ApiConfig) {
     name: "md5", args: ["text"], returns: "text",
     implementation: (value) => createHash("md5").update(value).digest("hex"),
   });
+  db.public.registerFunction({
+    name: "to_char", args: ["date", "text"], returns: "text",
+    implementation: (value: Date, format: string) => {
+      assert.equal(format, "YYYY-MM-DD");
+      return value.toISOString().slice(0, 10);
+    },
+  });
   for (const migration of [
     "001_questions.sql",
     "002_hero.sql",
@@ -100,6 +107,7 @@ async function createTestApi(t: TestContext, config: ApiConfig) {
     "018_daily_challenge_progress.sql",
     "019_student_handover_features.sql",
     "020_student_billing.sql",
+    "021_mock_blueprints_and_calendar.sql",
   ]) {
     let sql = await readFile(
       new URL(`../migrations/${migration}`, import.meta.url),
@@ -222,6 +230,83 @@ test("daily challenges keep the same deadline and first submitted score across v
     new Date(Date.now() - 3_600_000), "other@example.com",
   ]);
   assert.equal((await api.post("/api/student/daily-quiz/submit").set(other).send({ answers })).status, 409);
+});
+
+test("handover mocks use one syllabus for scheduling, mock modes and published blueprints", async (t) => {
+  const { api, pool } = await createTestApi(t, {
+    adminPassword: "test-password-long", adminEmail,
+    secret: "secret".repeat(10), dummyOtpEnabled: true, chapterNotesEnabled: true,
+  });
+  const admin = { Authorization: "Bearer " + (await loginAdmin(api)).body.token };
+  const student = await signInStudent(api);
+  const bank = [
+    { chapter: "Upper Limb and Breast", count: 200 },
+    { chapter: "General Physiology and ABG", count: 15 },
+    { chapter: "Colorectal Surgery", count: 15 },
+  ];
+  const sample = bank.flatMap(({ chapter, count }, group) => Array.from({ length: count }, (_, i) => [`sample-${group}-${i}`, chapter]));
+  await pool.query(
+    `INSERT INTO questions (id,version,chapter,published,stem,options,correct,explanation) VALUES
+      ${sample.map((_, i) => `($${i * 2 + 2},1,$${i * 2 + 3},true,'Sample question',$1::jsonb,1,'Sample explanation')`).join(",")}`,
+    [JSON.stringify(question.options), ...sample.flat()],
+  );
+  const syllabus = (await api.get("/api/admin/chapter-syllabus").set(admin)).body;
+  assert.equal(syllabus.length, 43);
+  assert.deepEqual(syllabus.filter((chapter: { paper: number; group: string }) => chapter.paper === 2 && chapter.group === "gi")
+    .map((chapter: { code: string }) => chapter.code), ["P2-01A", "P2-01B", "P2-01C"]);
+  const catalog = (await api.get("/api/public/chapters")).body;
+  assert.deepEqual(catalog.map((chapter: { group: string }) => chapter.group), ["anatomy", "physiology", "gi"]);
+
+  const schedule = "/api/admin/mocks/daily-calendar";
+  const calendar = await api.get(schedule).set(admin);
+  assert.equal(calendar.status, 200);
+  assert.equal(calendar.body.length, 14);
+  const date = calendar.body[0].date;
+  await api.put(schedule).set(admin).send({ days: [{ date, chapters: ["P1-PH-01", "P2-01B"] }] }).expect(200);
+  const overview = await api.get("/api/student/daily-mock/overview").set(student).expect(200);
+  assert.equal(overview.body.status, "ready");
+  assert.deepEqual(overview.body.chapters, ["General Physiology and ABG", "Colorectal Surgery"]);
+  assert.equal((await pool.query("SELECT 1 FROM daily_mock_results")).rows.length, 0);
+  const daily = await api.get("/api/student/daily-mock").set(student).expect(200);
+  assert.equal(daily.body.questions.length, 25);
+  assert.equal(daily.body.questions[0].correct, undefined);
+  await api.put(schedule).set(admin).send({ days: [{ date, chapters: ["P1-AN-01", "P2-01B"] }] }).expect(409);
+
+  const attempts = "/api/student/attempts";
+  const tutor = await api.post(attempts).set(student).send({
+    requestId: randomUUID(), chapters: ["P1-AN-01"], count: 1, mode: "tutor",
+  }).expect(201);
+  assert.equal(tutor.body.deadline, null);
+  const tutorQuestion = tutor.body.questions[0];
+  assert.equal(tutorQuestion.correct, undefined);
+  const answered = await api.put(`${attempts}/${tutor.body.id}/answers/${tutorQuestion.id}`)
+    .set(student).send({ expectedVersion: 1, option: 0 }).expect(200);
+  assert.equal(answered.body.questions[0].correct, 1);
+  const inventory = await api.get("/api/student/mock-inventory").set(student).expect(200);
+  assert.equal(inventory.body.chapters[0].incorrect, 1);
+
+  const exam = await api.post(attempts).set(student).send({
+    requestId: randomUUID(), chapters: ["P2-01B"], count: 2, mode: "exam", durationMinutes: 180,
+  }).expect(201);
+  assert.equal(exam.body.deadline - exam.body.createdAt, 120_000);
+
+  const draft = await api.post("/api/admin/mocks").set(admin).send({
+    title: "Handover Paper 1", mix: { anatomy: 180 }, calculator: false, ranked: true,
+  }).expect(201);
+  const preset = { requestId: randomUUID(), preset: draft.body.id };
+  await api.post(attempts).set(student).send(preset).expect(404);
+  await api.post(`/api/admin/mocks/${draft.body.id}/publish`).set(admin).expect(200);
+  const full = await api.post(attempts).set(student).send(preset).expect(201);
+  assert.equal(full.body.calculator, false);
+  assert.equal(full.body.ranked, true);
+  assert.equal(full.body.questions.length, 180);
+  assert.ok(full.body.questions.every((item: { chapter: string; correct?: number }) => item.chapter === bank[0].chapter && item.correct === undefined));
+  const resume = await api.post(attempts).set(student).send({ ...preset, requestId: randomUUID() }).expect(200);
+  assert.equal(resume.body.id, full.body.id);
+  await api.post(`${attempts}/${full.body.id}/submit`).set(student).send({ expectedVersion: 1 }).expect(200);
+  const board = await api.get(`/api/student/mock-catalog/${draft.body.id}/leaderboard`).set(student).expect(200);
+  assert.equal(board.body[0].rank, 1);
+  assert.equal(board.body[0].isMe, true);
 });
 
 test("handover chapter import preserves documents and refuses changed records", async (t) => {

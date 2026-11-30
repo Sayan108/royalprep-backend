@@ -2,6 +2,7 @@ import { z } from "zod";
 import { questionInputSchema } from "../models/question.js";
 import { id } from "../services/questionService.js";
 import { parseQuestionCsv } from "../services/csvImport.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 import { PracticeConflict, PracticeInvalidOption, PracticeNotFound, } from "../repositories/practiceRepository.js";
 const answerInput = z.object({
     version: z.number().int().positive(),
@@ -17,9 +18,9 @@ export function createQuestionController(service, practice) {
         const counts = new Map();
         for (const question of questions)
             counts.set(question.chapter, (counts.get(question.chapter) ?? 0) + 1);
-        res.json([...counts]
-            .map(([name, questionCount]) => ({ name, questionCount }))
-            .sort((a, b) => a.name.localeCompare(b.name)));
+        res.json(orderedChapters([...counts]
+            .map(([name, questionCount]) => ({ name, questionCount, ...chapterPlacement(name) }))
+            .sort((a, b) => a.name.localeCompare(b.name))));
     };
     const catalogSummary = async (_req, res) => {
         const questions = await service.listQuestions(true);

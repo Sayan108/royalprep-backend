@@ -1,12 +1,14 @@
-import { createHash, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { answerMutationSchema, attemptView, flagMutationSchema, startAttemptSchema, submitSchema, } from "../models/attempt.js";
 import { AttemptNotFound, } from "../repositories/attemptRepository.js";
 import { handoverId } from "../services/handoverId.js";
-export function createAttemptController(repository, questions, practice) {
+import { shuffleQuestions, standardMocks } from "./mockCatalogController.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
+export function createAttemptController(repository, questions, practice, mockCatalog) {
     const owner = (res) => res.locals.student.email;
     const expire = (attempt, now) => {
-        if (attempt.status === "active" && now >= attempt.deadline) {
+        if (attempt.status === "active" && attempt.deadline !== null && now >= attempt.deadline) {
             attempt.status = "submitted";
             attempt.submittedAt = attempt.deadline;
             attempt.version++;
@@ -32,6 +34,51 @@ export function createAttemptController(repository, questions, practice) {
             throw error;
         }
     }
+    async function history(email) {
+        const [answers, past, bookmarks] = await Promise.all([
+            practice.list(email), repository.history(email), practice.bookmarks(email),
+        ]);
+        const latest = new Map(answers.map(answer => [answer.questionId, {
+                version: answer.questionVersion, time: answer.answeredAt, correct: answer.isCorrect,
+            }]));
+        const now = Date.now();
+        for (const attempt of past) {
+            if (attempt.status === "active" && attempt.mode !== "tutor" &&
+                (attempt.deadline === null || attempt.deadline > now))
+                continue;
+            for (const question of attempt.questions) {
+                const choice = attempt.answers[question.id];
+                const time = attempt.answeredAt?.[question.id] ?? attempt.submittedAt ?? attempt.createdAt;
+                if (choice === undefined || time <= (latest.get(question.id)?.time ?? -1))
+                    continue;
+                latest.set(question.id, { version: question.version, time, correct: choice === question.correct });
+            }
+        }
+        return { answers: latest, saved: new Set(bookmarks.map(question => question.id)) };
+    }
+    const inventory = async (_req, res) => {
+        const limited = Boolean(res.locals.limitedCourseAccess);
+        const [bank, state] = await Promise.all([questions.listQuestions(true, limited), history(owner(res))]);
+        const entries = new Map();
+        for (const question of bank) {
+            const entry = entries.get(question.chapter) ?? { name: question.chapter, all: 0, new: 0, incorrect: 0, saved: 0, answered: 0, correct: 0 };
+            const answer = state.answers.get(question.id);
+            entry.all++;
+            if (state.saved.has(question.id))
+                entry.saved++;
+            if (!answer || answer.version !== question.version)
+                entry.new++;
+            else {
+                entry.answered++;
+                if (answer.correct)
+                    entry.correct++;
+                else
+                    entry.incorrect++;
+            }
+            entries.set(question.chapter, entry);
+        }
+        res.json({ limited, chapters: orderedChapters([...entries.values()].map(entry => ({ ...entry, ...chapterPlacement(entry.name) }))) });
+    };
     const start = async (req, res) => {
         const parsed = startAttemptSchema.safeParse(req.body);
         if (!parsed.success) {
@@ -40,22 +87,39 @@ export function createAttemptController(repository, questions, practice) {
                 .json({ error: "Choose valid chapters, question count and duration." });
             return;
         }
-        const { count, durationMinutes, filter = "all" } = parsed.data;
         const limited = Boolean(res.locals.limitedCourseAccess);
-        if (limited && (count > 20 || durationMinutes > 20 || filter !== "all")) {
-            res.status(402).json({ error: "Full and filtered mocks are included in a study pass. You can take the free mini mock or Grand Mock." });
+        const input = parsed.data;
+        const preset = "preset" in input ? input.preset : undefined;
+        const custom = "chapters" in input ? input : undefined;
+        const standard = standardMocks.find(mock => mock.id === preset);
+        const blueprint = preset && !standard ? await mockCatalog.publishedMock(preset) : undefined;
+        if (preset && !standard && !blueprint) {
+            res.status(404).json({ error: "Published mock not found." });
             return;
         }
-        const requestId = limited ? handoverId("free-mini:" + owner(res)) : parsed.data.requestId;
-        const chapters = [...parsed.data.chapters].sort();
+        if (limited && preset && !standard?.free) {
+            res.status(402).json({ error: "Full mocks are included in a study pass. See Plan & billing." });
+            return;
+        }
+        const mode = custom?.mode ?? "exam";
+        const count = custom?.count ?? standard?.count ?? blueprint.questionIds.length;
+        const filter = custom?.filter ?? "all";
+        const chapters = [...(custom?.chapters ?? [])].sort();
+        const legacyMini = limited && custom && !custom.mode && filter === "all" && count <= 20;
+        const ranked = blueprint?.ranked ?? false;
+        const requestId = (limited && (standard?.free || legacyMini)) ? handoverId("free-mini:" + owner(res))
+            : ranked ? handoverId(`ranked:${preset}:${owner(res)}`) : input.requestId;
         const fingerprint = createHash("sha256")
-            .update(JSON.stringify({ chapters, count, durationMinutes, ...(filter === "all" ? {} : { filter }) }))
+            .update(JSON.stringify(preset ? { preset } : {
+            chapters, count, durationMinutes: custom?.durationMinutes,
+            ...(custom?.mode ? { mode } : {}), ...(filter === "all" ? {} : { filter }),
+        }))
             .digest("hex");
         const existing = await repository.findRequest(owner(res), requestId);
         if (existing) {
-            if (existing.fingerprint !== fingerprint) {
+            if (existing.fingerprint !== fingerprint && !(limited && standard?.free)) {
                 res.status(limited ? 402 : 409).json({
-                    error: limited ? "You’ve already used your free mini mock. See Plan & billing for more timed mocks." : "This request ID was already used for a different mock.",
+                    error: legacyMini ? "You’ve already used your free mini mock. See Plan & billing for more timed mocks." : "This request ID was already used for a different mock.",
                 });
                 return;
             }
@@ -65,17 +129,25 @@ export function createAttemptController(repository, questions, practice) {
             }));
             return;
         }
-        let available = (await questions.listQuestions(true)).filter((question) => chapters.includes(question.chapter));
-        if (filter === "saved") {
-            const saved = new Set((await practice.bookmarks(owner(res))).map(question => question.id));
-            available = available.filter(question => saved.has(question.id));
+        let available = await questions.listQuestions(true, limited);
+        if (blueprint) {
+            const bank = new Map(available.map(question => [question.id, question]));
+            available = blueprint.questionIds.flatMap(id => bank.has(id) ? [bank.get(id)] : []);
         }
-        else if (filter !== "all") {
-            const answers = new Map((await practice.list(owner(res))).map(answer => [answer.questionId, answer]));
+        else if (standard?.paper) {
+            available = available.filter(question => chapterPlacement(question.chapter)?.paper === standard.paper);
+        }
+        else if (custom) {
+            available = available.filter(question => chapters.includes(question.chapter) || chapters.includes(chapterPlacement(question.chapter)?.code ?? ""));
+        }
+        if (filter !== "all") {
+            const state = await history(owner(res));
             available = available.filter(question => {
-                const answer = answers.get(question.id);
-                return filter === "new" ? !answer || answer.questionVersion !== question.version
-                    : answer?.questionVersion === question.version && !answer.isCorrect;
+                if (filter === "saved")
+                    return state.saved.has(question.id);
+                const answer = state.answers.get(question.id);
+                return filter === "new" ? !answer || answer.version !== question.version
+                    : answer?.version === question.version && !answer.correct;
             });
         }
         if (count > available.length) {
@@ -83,10 +155,6 @@ export function createAttemptController(repository, questions, practice) {
                 error: `Only ${available.length} published questions are available for the selected chapters.`,
             });
             return;
-        }
-        for (let i = available.length - 1; i > 0; i--) {
-            const j = randomInt(i + 1);
-            [available[i], available[j]] = [available[j], available[i]];
         }
         const now = Date.now();
         const attempt = {
@@ -96,15 +164,18 @@ export function createAttemptController(repository, questions, practice) {
             version: 1,
             status: "active",
             createdAt: now,
-            deadline: now + durationMinutes * 60_000,
+            deadline: mode === "exam" ? now + count * 60_000 : null,
+            mode,
+            title: standard?.title ?? blueprint?.title ?? `Custom mock · ${chapters.length} chapter${chapters.length === 1 ? "" : "s"}`,
+            ...(blueprint ? { mockId: blueprint.id, calculator: blueprint.calculator, ranked } : {}),
             submittedAt: null,
-            questions: available.slice(0, count),
+            questions: (blueprint ? available : shuffleQuestions(available)).slice(0, count),
             answers: {},
             flags: [],
         };
         if (!(await repository.insert(owner(res), attempt))) {
             const duplicate = await repository.findRequest(owner(res), requestId);
-            if (!duplicate || duplicate.fingerprint !== fingerprint) {
+            if (!duplicate || (duplicate.fingerprint !== fingerprint && !(limited && standard?.free))) {
                 res.status(409).json({
                     error: "This request ID was already used for a different mock.",
                 });
@@ -138,6 +209,8 @@ export function createAttemptController(repository, questions, practice) {
                 deadline: attempt.deadline,
                 submittedAt: attempt.submittedAt,
                 count: attempt.questions.length,
+                title: attempt.title,
+                mode: attempt.mode ?? "exam",
                 score,
             };
         })));
@@ -219,6 +292,11 @@ export function createAttemptController(repository, questions, practice) {
                 delete attempt.answers[id];
             else
                 attempt.answers[id] = input.data.option;
+            attempt.answeredAt ??= {};
+            if (input.data.option === null)
+                delete attempt.answeredAt[id];
+            else
+                attempt.answeredAt[id] = now;
             attempt.version++;
             return { status: 200, body: attemptView(attempt, now) };
         });
@@ -277,5 +355,5 @@ export function createAttemptController(repository, questions, practice) {
             return { status: 200, body: attemptView(attempt, now) };
         });
     };
-    return { list, mistakes, start, get, answer, flag, submit };
+    return { list, mistakes, start, get, answer, flag, submit, inventory };
 }

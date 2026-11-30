@@ -10,6 +10,7 @@ import { createStudyPlanRepository } from "../repositories/studyPlanRepository.j
 import { createStudyPlanController } from "../controllers/studyPlanController.js";
 import { createAttemptRepository } from "../repositories/attemptRepository.js";
 import { createAttemptController } from "../controllers/attemptController.js";
+import { createMockCatalogController } from "../controllers/mockCatalogController.js";
 import { createFlashcardRepository } from "../repositories/flashcardRepository.js";
 import { createFlashcardController } from "../controllers/flashcardController.js";
 import { createQuestionService } from "../services/questionService.js";
@@ -38,6 +39,7 @@ import { createGrandMockController } from "../controllers/grandMockController.js
 import { createStudentBillingController } from "../controllers/studentBillingController.js";
 import { createStudentBilling, type BillingOptions } from "../services/studentBilling.js";
 import { requirePaidAccess, studentEntitlements } from "../middleware/studentEntitlements.js";
+import { chapterSyllabus } from "../services/syllabus.js";
 
 export function createApiRouter(config: {
   adminPassword: string;
@@ -55,6 +57,7 @@ export function createApiRouter(config: {
   const router = Router();
   const service = createQuestionService(config.postgres);
   const practice = createPracticeRepository(config.postgres);
+  const mockCatalog = createMockCatalogController(config.postgres, service);
   const questions = createQuestionController(service, practice);
   const hero = createHeroController(createHeroRepository(config.postgres));
   const plans = createStudyPlanController(
@@ -64,6 +67,7 @@ export function createApiRouter(config: {
     createAttemptRepository(config.postgres),
     service,
     practice,
+    mockCatalog,
   );
   const flashcards = createFlashcardController(
     createFlashcardRepository(config.postgres),
@@ -156,6 +160,7 @@ export function createApiRouter(config: {
     res.json({ ok: true, storage: "postgresql" });
   });
   router.get("/admin/questions", questions.listQuestions);
+  router.get("/admin/chapter-syllabus", (_req, res) => { res.json(chapterSyllabus); });
   router.post("/admin/questions", questions.create);
   router.put("/admin/questions/:id", questions.update);
   router.get("/admin/question-reports", questions.listReports);
@@ -192,6 +197,12 @@ export function createApiRouter(config: {
   router.post("/admin/notifications", notifications.create);
   router.get("/admin/daily-challenges", dailyChallenges.adminList);
   router.put("/admin/daily-challenges", dailyChallenges.adminSave);
+  router.get("/admin/mocks", mockCatalog.admin);
+  router.post("/admin/mocks", mockCatalog.create);
+  router.post("/admin/mocks/:id/publish", mockCatalog.publish);
+  router.get("/admin/mocks/daily-calendar", dailyChallenges.calendar);
+  router.put("/admin/mocks/daily-calendar", dailyChallenges.saveCalendar);
+  router.get("/admin/mocks/grand-calendar", grandMock.calendar);
   router.use("/admin/chapters", requireChapterNotes);
   router.get("/admin/chapters", chapters.listAdmin);
   router.post("/admin/chapters", chapters.create);
@@ -238,6 +249,9 @@ export function createApiRouter(config: {
   router.get("/student/study-plan", plans.read);
   router.put("/student/study-plan", plans.write);
   router.get("/student/attempts", attempts.list);
+  router.get("/student/mock-catalog", mockCatalog.student);
+  router.get("/student/mock-inventory", attempts.inventory);
+  router.get("/student/mock-catalog/:id/leaderboard", mockCatalog.leaderboard);
   router.get("/student/attempt-analytics", analytics.chapterAnalytics);
   router.get("/student/practice-performance", analytics.practicePerformance);
   router.get("/student/mistakes", attempts.mistakes);
@@ -254,6 +268,7 @@ export function createApiRouter(config: {
   router.put("/student/daily-quiz/answers", dailyChallenges.saveQuiz);
   router.post("/student/daily-quiz/submit", dailyChallenges.submitQuiz);
   router.get("/student/daily-mock", dailyChallenges.mock);
+  router.get("/student/daily-mock/overview", dailyChallenges.overview);
   router.put("/student/daily-mock/answers", dailyChallenges.saveMock);
   router.post("/student/daily-mock/submit", dailyChallenges.submitMock);
   router.get("/student/saved-resources", learningProducts.saved);

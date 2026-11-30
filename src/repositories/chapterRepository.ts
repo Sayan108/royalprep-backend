@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { ChapterContent } from "../models/chapter.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 
 export class ChapterConflict extends Error {}
 export class ChapterNotFound extends Error {}
@@ -83,11 +84,16 @@ export function createChapterRepository(pool: Pool) {
         currentRevision: number;
         publishedRevision: number | null;
         title: string;
+        code: string | null;
+        practiceChapter: string | null;
       }>(
-        `SELECT d.id, d.current_revision AS "currentRevision", d.published_revision AS "publishedRevision", r.content->>'title' AS title
+        `SELECT d.id, d.current_revision AS "currentRevision", d.published_revision AS "publishedRevision", r.content->>'title' AS title,
+           r.content->'catalog'->>'code' AS code, r.content->>'practiceChapter' AS "practiceChapter"
          FROM chapter_documents d JOIN chapter_revisions r ON r.chapter_id=d.id AND r.revision=d.draft_revision ORDER BY d.id`,
       );
-      return result.rows;
+      return orderedChapters(result.rows.map(({ code, practiceChapter, ...chapter }) => ({
+        ...chapter, ...chapterPlacement(practiceChapter || chapter.title, code ?? undefined),
+      })));
     },
     async listPublished(owner: string) {
       const result = await pool.query<{
@@ -95,13 +101,21 @@ export function createChapterRepository(pool: Pool) {
         revision: number;
         title: string;
         lastReadAt: Date | null;
+        code: string | null;
+        practiceChapter: string | null;
+        freeSample: string | null;
       }>(
-        `SELECT d.id, r.revision, r.content->>'title' AS title, p.updated_at AS "lastReadAt" FROM chapter_documents d
+        `SELECT d.id, r.revision, r.content->>'title' AS title, p.updated_at AS "lastReadAt",
+           r.content->'catalog'->>'code' AS code, r.content->>'practiceChapter' AS "practiceChapter",
+           r.content->'catalog'->>'freeSample' AS "freeSample" FROM chapter_documents d
          JOIN chapter_revisions r ON r.chapter_id=d.id AND r.revision=d.published_revision
          LEFT JOIN student_chapter_progress p ON p.chapter_id=d.id AND p.owner_email=$1 ORDER BY d.id`,
         [owner],
       );
-      return result.rows;
+      return orderedChapters(result.rows.map(({ code, practiceChapter, freeSample, ...chapter }) => ({
+        ...chapter, ...chapterPlacement(practiceChapter || chapter.title, code ?? undefined),
+        ...(practiceChapter ? { practiceChapter } : {}), ...(freeSample === "true" ? { freeSample: true } : {}),
+      })));
     },
     async adminChapter(id: string) {
       const current = await state(pool, id);

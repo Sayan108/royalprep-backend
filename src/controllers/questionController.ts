@@ -3,6 +3,7 @@ import { z } from "zod";
 import { questionInputSchema } from "../models/question.js";
 import { createQuestionService, id } from "../services/questionService.js";
 import { parseQuestionCsv } from "../services/csvImport.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 import {
   createPracticeRepository,
   PracticeConflict,
@@ -29,9 +30,9 @@ export function createQuestionController(
     for (const question of questions)
       counts.set(question.chapter, (counts.get(question.chapter) ?? 0) + 1);
     res.json(
-      [...counts]
-        .map(([name, questionCount]) => ({ name, questionCount }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
+      orderedChapters([...counts]
+        .map(([name, questionCount]) => ({ name, questionCount, ...chapterPlacement(name) }))
+        .sort((a, b) => a.name.localeCompare(b.name))),
     );
   };
   const catalogSummary: RequestHandler = async (_req, res) => {

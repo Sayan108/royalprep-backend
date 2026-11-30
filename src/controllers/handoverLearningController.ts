@@ -2,6 +2,7 @@ import type { RequestHandler } from "express";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { renderRevisionPack, type RevisionPack } from "../services/handoverLearning.js";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 
 const sourceSchema = z.enum(["recall", "fawzia"]);
 const filterSchema = z.object({
@@ -14,10 +15,10 @@ const filterSchema = z.object({
 
 export function createHandoverLearningController(pool: Pool) {
   const packs: RequestHandler = async (_req, res) => {
-    const result = await pool.query(
+    const result = await pool.query<{ chapterCode: string; title: string }>(
       'SELECT chapter_code AS "chapterCode",title FROM handover_revision_packs ORDER BY chapter_code',
     );
-    res.json(result.rows);
+    res.json(orderedChapters(result.rows.map(pack => ({ ...pack, ...chapterPlacement(pack.title, pack.chapterCode) }))));
   };
   const pack: RequestHandler = async (req, res) => {
     if (typeof req.params.code !== "string" || req.params.code.length > 64) {
@@ -42,14 +43,14 @@ export function createHandoverLearningController(pool: Pool) {
       return;
     }
     const [chapters, catalog] = await Promise.all([
-      pool.query('SELECT DISTINCT chapter_code AS code,chapter_title AS title FROM handover_recall_questions WHERE source=$1 ORDER BY title', [source.data]),
+      pool.query<{ code: string; title: string }>('SELECT DISTINCT chapter_code AS code,chapter_title AS title FROM handover_recall_questions WHERE source=$1 ORDER BY title', [source.data]),
       pool.query<{ sittings: unknown }>("SELECT sittings FROM handover_recall_catalog WHERE singleton=true"),
     ]);
     if (!catalog.rows[0]) {
       res.status(503).json({ error: "Recall catalog is not available." });
       return;
     }
-    res.json({ chapters: chapters.rows, sittings: catalog.rows[0].sittings });
+    res.json({ chapters: orderedChapters(chapters.rows.map(chapter => ({ ...chapter, ...chapterPlacement(chapter.title, chapter.code) }))), sittings: catalog.rows[0].sittings });
   };
   const recalls: RequestHandler = async (req, res) => {
     const parsed = filterSchema.safeParse(req.query);

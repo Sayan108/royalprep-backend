@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { chapterPlacement, orderedChapters } from "../services/syllabus.js";
 import { z } from "zod";
 const stop = new Set("the and from this that when where which with about what explain please these there have does".split(" "));
 const words = (text) => Array.from(new Set((text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter(word => !stop.has(word))));
@@ -41,9 +42,10 @@ export function createStudentStudyController(pool, ai) {
     }
     const catalog = async (_req, res) => {
         const { notes } = await noteIndex();
-        res.json(notes.map(item => ({
+        res.json(orderedChapters(notes.map(item => ({
             id: item.id, title: item.content.title, practiceChapter: item.content.practiceChapter, ...item.content.catalog,
-        })).sort((a, b) => (a.code ?? a.title).localeCompare(b.code ?? b.title)));
+            ...chapterPlacement(item.content.practiceChapter || item.content.title, item.content.catalog?.code),
+        })).sort((a, b) => (a.code ?? a.title).localeCompare(b.code ?? b.title))));
     };
     const sample = async (req, res) => {
         const { notes } = await noteIndex();
