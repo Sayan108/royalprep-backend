@@ -35,10 +35,14 @@ export function createPostgresQuestionRepository(pool) {
             const result = await pool.query(`SELECT ${questionColumns} FROM questions${publishedOnly ? " WHERE published = true" : ""} ORDER BY sequence`);
             return result.rows.map(toQuestion);
         },
-        async listPracticeQuestions(chapter) {
+        async listPracticeQuestions(chapter, limited = false) {
             const result = await pool.query(`SELECT id, version, chapter, stem, options FROM questions
-         WHERE published = true${chapter ? " AND chapter = $1" : ""} ORDER BY sequence`, chapter ? [chapter] : []);
+         WHERE published = true${chapter ? " AND chapter = $1" : ""}${limited ? " AND sequence % 5 = 1" : ""} ORDER BY sequence`, chapter ? [chapter] : []);
             return result.rows;
+        },
+        async isFreeQuestion(id) {
+            const result = await pool.query("SELECT 1 FROM questions WHERE id=$1 AND published=true AND sequence % 5 = 1", [id]);
+            return Boolean(result.rows.length);
         },
         async readQuestion(id) {
             const result = await pool.query(`SELECT ${questionColumns} FROM questions WHERE id = $1`, [id]);

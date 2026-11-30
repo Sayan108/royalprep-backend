@@ -1,44 +1,96 @@
+import { createHash, createHmac } from "node:crypto";
 import type { Pool } from "pg";
 import type { Question } from "../models/question.js";
 
 export class DailyInvalidAnswer extends Error {}
+export class DailyUnavailable extends Error {}
+export class DailyExpired extends Error {}
 
-export function createDailyChallengeRepository(pool: Pool) {
-  async function challenge(kind: "quiz" | "mock", date: string) {
-    const existing = await pool.query<{
+type Kind = "quiz" | "mock";
+type DailyAttempt = {
+  answers: Record<string, number>;
+  score: number | null;
+  total: number | null;
+  submittedAt: Date | null;
+  startedAt: Date;
+};
+const attemptTable = (kind: Kind) =>
+  kind === "quiz" ? "daily_quiz_attempts" : "daily_mock_results";
+const attemptColumns = 'answers, score, total, submitted_at AS "submittedAt", started_at AS "startedAt"';
+const windowEnd = (kind: Kind, date: string) => Date.parse(date + "T00:00:00Z") + 86_400_000 + (kind === "mock" ? 21_600_000 : 0);
+const deadlineFor = (kind: Kind, attempt: DailyAttempt, durationMinutes: number, date: string) =>
+  Math.min(new Date(attempt.startedAt).getTime() + durationMinutes * 60_000, windowEnd(kind, date));
+const scoreAnswers = (questions: Question[], answers: Record<string, number>) =>
+  questions.reduce((sum, question) => sum + (answers[question.id] === question.correct ? 1 : 0), 0);
+
+export function createDailyChallengeRepository(pool: Pool, secret: string) {
+  async function challenge(kind: Kind, date: string) {
+    const read = () => pool.query<{
       question_ids: string[];
       duration_minutes: number;
     }>(
       "SELECT question_ids, duration_minutes FROM daily_challenges WHERE challenge_date=$1 AND kind=$2",
       [date, kind],
     );
-    if (!existing.rows[0]) {
+    let { rows } = await read();
+    if (!rows[0]) {
       const questions = await pool.query<{ id: string }>(
-        "SELECT id FROM questions WHERE published=true ORDER BY id LIMIT 5",
+        "SELECT id FROM questions WHERE published=true ORDER BY id",
       );
       if (questions.rows.length < 5)
-        throw Error(
+        throw new DailyUnavailable(
           "At least five published questions are required for daily challenges.",
         );
-      const ids = questions.rows.map((row) => row.id);
+      const ids = questions.rows.map(({ id }) => ({ id, sort: createHash("sha256").update(`${kind}:${date}:${id}`).digest("hex") }))
+        .sort((a, b) => a.sort.localeCompare(b.sort)).slice(0, kind === "quiz" ? 20 : 25).map(item => item.id);
       await pool.query(
-        "INSERT INTO daily_challenges (challenge_date, kind, question_ids, duration_minutes) VALUES ($1,$2,$3::jsonb,$4)",
-        [date, kind, JSON.stringify(ids), kind === "quiz" ? 10 : 60],
+        `INSERT INTO daily_challenges (challenge_date, kind, question_ids, duration_minutes) VALUES ($1,$2,$3::jsonb,$4)
+         ON CONFLICT (challenge_date,kind) DO NOTHING`,
+        [date, kind, JSON.stringify(ids), kind === "quiz" ? Math.max(ids.length, 10) : ids.length],
       );
-      return { questionIds: ids, durationMinutes: kind === "quiz" ? 10 : 60 };
+      ({ rows } = await read());
     }
     return {
-      questionIds: existing.rows[0].question_ids,
-      durationMinutes: existing.rows[0].duration_minutes,
+      questionIds: rows[0].question_ids,
+      durationMinutes: rows[0].duration_minutes,
     };
   }
   async function questions(ids: string[]) {
     const result = await pool.query<Question>(
-      "SELECT id, version, chapter, published, stem, options, correct, explanation, source FROM questions WHERE published=true",
+      `SELECT id,version,chapter,published,stem,options,correct,explanation,source FROM questions
+       WHERE published=true AND id IN (${ids.map((_, index) => "$" + (index + 1)).join(",")})`, ids,
     );
     return ids
       .map((id) => result.rows.find((question) => question.id === id))
       .filter((question): question is Question => Boolean(question));
+  }
+  async function loadAttempt(kind: Kind, date: string, owner: string, start = false) {
+    const table = attemptTable(kind);
+    if (start) {
+      await pool.query(
+        `INSERT INTO ${table} (owner_email,challenge_date) VALUES ($1,$2)
+         ON CONFLICT (owner_email,challenge_date) DO NOTHING`,
+        [owner, date],
+      );
+    }
+    const result = await pool.query<DailyAttempt>(
+      `SELECT ${attemptColumns} FROM ${table} WHERE owner_email=$1 AND challenge_date=$2`,
+      [owner, date],
+    );
+    return result.rows[0];
+  }
+  function resultFor(attempt: DailyAttempt, found: Question[]) {
+    if (!attempt.submittedAt) return null;
+    return {
+      score: attempt.score ?? scoreAnswers(found, attempt.answers),
+      total: attempt.total ?? found.length,
+    };
+  }
+  function validate(found: Question[], answers: Record<string, number>) {
+    for (const [id, option] of Object.entries(answers)) {
+      const question = found.find((value) => value.id === id);
+      if (!question || option >= question.options.length) throw new DailyInvalidAnswer();
+    }
   }
   return {
     async adminChallenges() {
@@ -59,76 +111,77 @@ export function createDailyChallengeRepository(pool: Pool) {
         [date, kind, JSON.stringify(questionIds), durationMinutes],
       );
     },
-    async get(kind: "quiz" | "mock", date: string, owner: string) {
+    async get(kind: Kind, date: string, owner: string) {
       const item = await challenge(kind, date);
-      const found =
-        kind === "quiz"
-          ? await pool.query<{
-              answers: Record<string, number>;
-              submitted_at: Date | null;
-            }>(
-              "SELECT answers, submitted_at FROM daily_quiz_attempts WHERE owner_email=$1 AND challenge_date=$2",
-              [owner, date],
-            )
-          : await pool.query<{
-              answers: Record<string, number>;
-              score: number | null;
-              submitted_at: Date | null;
-            }>(
-              "SELECT answers, score, submitted_at FROM daily_mock_results WHERE owner_email=$1 AND challenge_date=$2",
-              [owner, date],
-            );
+      const found = await questions(item.questionIds);
+      if (!found.length) throw new DailyUnavailable("No questions are available for this challenge.");
+      let attempt = await loadAttempt(kind, date, owner, true);
+      const deadline = deadlineFor(kind, attempt, item.durationMinutes, date);
+      if (!attempt.submittedAt && Date.now() >= deadline) {
+        const result = await pool.query<DailyAttempt>(`UPDATE ${attemptTable(kind)} SET score=$3,total=$4,submitted_at=$5
+          WHERE owner_email=$1 AND challenge_date=$2 AND submitted_at IS NULL RETURNING ${attemptColumns}`,
+          [owner, date, scoreAnswers(found, attempt.answers), found.length, new Date(deadline)]);
+        attempt = result.rows[0] ?? await loadAttempt(kind, date, owner);
+      }
       return {
         date,
         kind,
         durationMinutes: item.durationMinutes,
-        questions: (await questions(item.questionIds)).map(
-          ({ id, version, chapter, stem, options }) => ({
+        deadline,
+        serverTime: Date.now(),
+        questions: found.map(
+          ({ id, version, chapter, stem, options, correct, explanation }) => ({
             id,
             version,
             chapter,
             stem,
             options,
+            ...(attempt.submittedAt ? { correct, explanation } : {}),
           }),
         ),
-        attempt: found.rows[0] ?? {
-          answers: {},
-          ...(kind === "mock" ? { score: null } : {}),
-          submittedAt: null,
+        attempt: {
+          answers: attempt.answers,
+          submittedAt: attempt.submittedAt,
+          result: resultFor(attempt, found),
         },
       };
     },
+    async save(kind: Kind, date: string, owner: string, answers: Record<string, number>) {
+      const item = await challenge(kind, date);
+      const found = await questions(item.questionIds);
+      validate(found, answers);
+      const attempt = await loadAttempt(kind, date, owner);
+      if (!attempt || attempt.submittedAt) throw new DailyExpired("This challenge is unavailable for saving.");
+      const deadline = deadlineFor(kind, attempt, item.durationMinutes, date);
+      const result = await pool.query(`UPDATE ${attemptTable(kind)} SET answers=$3::jsonb WHERE owner_email=$1 AND challenge_date=$2
+        AND submitted_at IS NULL AND now()<$4 RETURNING owner_email`, [owner, date, JSON.stringify(answers), new Date(deadline)]);
+      if (!result.rows.length) throw new DailyExpired("The time limit for this challenge has passed.");
+    },
     async submit(
-      kind: "quiz" | "mock",
+      kind: Kind,
       date: string,
       owner: string,
       answers: Record<string, number>,
     ) {
       const item = await challenge(kind, date);
       const found = await questions(item.questionIds);
-      for (const [id, option] of Object.entries(answers)) {
-        const question = found.find((value) => value.id === id);
-        if (!question || option >= question.options.length)
-          throw new DailyInvalidAnswer();
-      }
-      const score = found.reduce(
-        (sum, question) =>
-          sum + (answers[question.id] === question.correct ? 1 : 0),
-        0,
+      if (!found.length) throw new DailyUnavailable("No questions are available for this challenge.");
+      const attempt = await loadAttempt(kind, date, owner);
+      if (!attempt) throw new DailyExpired("Open the daily challenge before submitting.");
+      const existing = resultFor(attempt, found);
+      if (existing) return { ...existing, date, kind };
+      const deadline = deadlineFor(kind, attempt, item.durationMinutes, date);
+      if (Date.now() >= deadline) throw new DailyExpired("The time limit for this challenge has passed.");
+      validate(found, answers);
+      const result = await pool.query<DailyAttempt>(
+        `UPDATE ${attemptTable(kind)} SET answers=$3::jsonb, score=$4, total=$5, submitted_at=now()
+         WHERE owner_email=$1 AND challenge_date=$2 AND submitted_at IS NULL AND now() < $6
+         RETURNING ${attemptColumns}`,
+        [owner, date, JSON.stringify(answers), scoreAnswers(found, answers), found.length, new Date(deadline)],
       );
-      if (kind === "quiz")
-        await pool.query(
-          `INSERT INTO daily_quiz_attempts (owner_email,challenge_date,answers,submitted_at) VALUES ($1,$2,$3::jsonb,now())
-        ON CONFLICT (owner_email,challenge_date) DO UPDATE SET answers=EXCLUDED.answers,submitted_at=EXCLUDED.submitted_at`,
-          [owner, date, JSON.stringify(answers)],
-        );
-      else
-        await pool.query(
-          `INSERT INTO daily_mock_results (owner_email,challenge_date,answers,score,submitted_at) VALUES ($1,$2,$3::jsonb,$4,now())
-        ON CONFLICT (owner_email,challenge_date) DO UPDATE SET answers=EXCLUDED.answers,score=EXCLUDED.score,submitted_at=EXCLUDED.submitted_at`,
-          [owner, date, JSON.stringify(answers), score],
-        );
-      return { score, total: found.length, date, kind };
+      const saved = resultFor(result.rows[0] ?? await loadAttempt(kind, date, owner), found);
+      if (!saved) throw new DailyExpired("The time limit for this challenge has passed.");
+      return { ...saved, date, kind };
     },
     async leaderboard(date: string) {
       const result = await pool.query<{ score: number; owner_email: string }>(
@@ -138,7 +191,8 @@ export function createDailyChallengeRepository(pool: Pool) {
       return result.rows.map((row, index) => ({
         rank: index + 1,
         score: row.score,
-        student: row.owner_email.replace(/^(.{2}).*(@.*)$/, "$1***$2"),
+        student: "Student " + createHmac("sha256", secret)
+          .update(`daily-mock:${date}:${row.owner_email}`).digest("hex").slice(0, 8).toUpperCase(),
       }));
     },
   };

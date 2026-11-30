@@ -39,7 +39,10 @@ export function createLearningProductsController(repository) {
         await repository.saveToggle(res.locals.student.email, req.params.id, req.body.saved);
         res.json({ saved: req.body.saved });
     };
-    const decks = async (_req, res) => res.json(await repository.decks(true));
+    const decks = async (_req, res) => {
+        const published = await repository.decks(true);
+        res.json(res.locals.limitedCourseAccess ? published.slice(0, 2) : published);
+    };
     const adminDecks = async (_req, res) => res.json(await repository.decks(false));
     const saveDeck = async (req, res) => {
         const parsed = deckSchema.safeParse(req.body);

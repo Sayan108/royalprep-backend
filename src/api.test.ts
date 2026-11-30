@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import request from "supertest";
 import { newDb } from "pg-mem";
@@ -75,6 +75,10 @@ async function createTestApi(t: TestContext, config: ApiConfig) {
     returns: "integer",
     implementation: (value) => value.length,
   });
+  db.public.registerFunction({
+    name: "md5", args: ["text"], returns: "text",
+    implementation: (value) => createHash("md5").update(value).digest("hex"),
+  });
   for (const migration of [
     "001_questions.sql",
     "002_hero.sql",
@@ -92,6 +96,10 @@ async function createTestApi(t: TestContext, config: ApiConfig) {
     "014_five_option_questions.sql",
     "015_handover_question_sources.sql",
     "016_handover_learning_content.sql",
+    "017_student_question_bookmarks.sql",
+    "018_daily_challenge_progress.sql",
+    "019_student_handover_features.sql",
+    "020_student_billing.sql",
   ]) {
     let sql = await readFile(
       new URL(`../migrations/${migration}`, import.meta.url),
@@ -142,6 +150,79 @@ async function signInStudent(
   assert.equal(verified.status, 200);
   return { Authorization: "Bearer " + verified.body.token };
 }
+
+test("practice bookmarks and accuracy are private and saved questions omit answers", async (t) => {
+  const { api, pool } = await createTestApi(t, {
+    adminPassword: "test-password-long",
+    secret: "secret".repeat(10),
+    dummyOtpEnabled: true,
+  });
+  await pool.query(
+    "INSERT INTO questions (id,version,chapter,published,stem,options,correct,explanation) VALUES ('visible',1,'Anatomy',true,'Example question',$1::jsonb,1,'Explanation'), ('draft',1,'Anatomy',false,'Draft question',$1::jsonb,1,'Draft explanation')",
+    [JSON.stringify(question.options)],
+  );
+  const student = await signInStudent(api);
+  const other = await signInStudent(api, "other@example.com");
+  const path = "/api/practice/bookmarks";
+  assert.equal((await api.get(path)).status, 401);
+  assert.equal((await api.put(path + "/draft").set(student).send({ saved: true })).status, 404);
+  for (let retry = 0; retry < 2; retry++) {
+    assert.equal((await api.put(path + "/visible").set(student).send({ saved: true })).status, 200);
+  }
+  assert.deepEqual((await api.get(path).set(student)).body, [
+    { id: "visible", version: 1, chapter: "Anatomy", stem: "Example question", options: question.options },
+  ]);
+  assert.deepEqual((await api.get(path).set(other)).body, []);
+  assert.equal((await api.post("/api/practice/questions/visible/answer").set(student).send({ version: 1, option: 1 })).status, 200);
+  const performance = "/api/student/practice-performance";
+  assert.deepEqual((await api.get(performance).set(student)).body, [{ chapter: "Anatomy", questions: 1, correct: 1 }]);
+  assert.deepEqual((await api.get(performance).set(other)).body, []);
+  await pool.query("UPDATE questions SET published=false WHERE id='visible'");
+  assert.deepEqual((await api.get(path).set(student)).body, []);
+  assert.equal((await api.put(path + "/visible").set(student).send({ saved: false })).status, 200);
+});
+
+test("daily challenges keep the same deadline and first submitted score across visits", async (t) => {
+  const { api, pool } = await createTestApi(t, {
+    adminPassword: "test-password-long",
+    secret: "secret".repeat(10),
+    dummyOtpEnabled: true,
+  });
+  const student = await signInStudent(api, "q@example.com");
+  assert.equal((await api.get("/api/student/daily-quiz").set(student)).status, 404);
+  const answers: Record<string, number> = {};
+  for (let i = 0; i < 5; i++) {
+    const id = `daily-${i}`;
+    await pool.query(
+      "INSERT INTO questions (id,version,chapter,published,stem,options,correct,explanation) VALUES ($1,1,'Anatomy',true,'Daily question',$2::jsonb,1,'Explanation')",
+      [id, JSON.stringify(question.options)],
+    );
+    answers[id] = 1;
+  }
+  for (const mode of ["quiz", "mock"]) {
+    const path = "/api/student/daily-" + mode;
+    const first = await api.get(path).set(student);
+    assert.equal(first.status, 200);
+    assert.ok(first.body.deadline > first.body.serverTime);
+    assert.equal(first.body.questions[0].correct, undefined);
+    assert.equal((await api.get(path).set(student)).body.deadline, first.body.deadline);
+    const submitted = await api.post(path + "/submit").set(student).send({ answers });
+    assert.equal(submitted.status, 200);
+    assert.equal(submitted.body.score, 5);
+    assert.deepEqual((await api.get(path).set(student)).body.attempt.result, { score: 5, total: 5 });
+    assert.equal((await api.post(path + "/submit").set(student).send({ answers: {} })).body.score, 5);
+  }
+  const leaderboard = await api.get("/api/public/daily-mock/leaderboard");
+  assert.equal(leaderboard.status, 200);
+  assert.match(leaderboard.body[0].student, /^Student [A-F0-9]{8}$/);
+  assert.equal(leaderboard.body[0].score, 5);
+  const other = await signInStudent(api, "other@example.com");
+  assert.equal((await api.get("/api/student/daily-quiz").set(other)).status, 200);
+  await pool.query("UPDATE daily_quiz_attempts SET started_at=$1 WHERE owner_email=$2", [
+    new Date(Date.now() - 3_600_000), "other@example.com",
+  ]);
+  assert.equal((await api.post("/api/student/daily-quiz/submit").set(other).send({ answers })).status, 409);
+});
 
 test("handover chapter import preserves documents and refuses changed records", async (t) => {
   const { api, pool } = await createTestApi(t, {

@@ -2,6 +2,8 @@ import "dotenv/config";
 import pg from "pg";
 import { createApp } from "./app.js";
 import { attachNotificationWebSocket } from "./realtime/notificationWebSocket.js";
+import { createResendVerificationEmail } from "./services/verificationEmail.js";
+import { z } from "zod";
 
 const { ADMIN_PASSWORD, SESSION_SECRET, DATABASE_URL } = process.env;
 if (
@@ -33,12 +35,26 @@ await postgres.query("SELECT 1 FROM custom_attempts LIMIT 0");
 await postgres.query("SELECT 1 FROM student_flashcards LIMIT 0");
 await postgres.query("SELECT deleted_at FROM student_accounts LIMIT 0");
 await postgres.query("SELECT 1 FROM student_practice_answers LIMIT 0");
+await postgres.query("SELECT 1 FROM student_question_bookmarks LIMIT 0");
+await postgres.query("SELECT started_at, score, total FROM daily_quiz_attempts LIMIT 0");
+await postgres.query("SELECT started_at, total FROM daily_mock_results LIMIT 0");
+await postgres.query("SELECT 1 FROM student_profiles LIMIT 0");
+await postgres.query("SELECT 1 FROM student_payment_orders LIMIT 0");
 if (chapterNotesEnabled) {
   await postgres.query("SELECT 1 FROM chapter_documents LIMIT 0");
   await postgres.query("SELECT 1 FROM chapter_revisions LIMIT 0");
   await postgres.query("SELECT 1 FROM chapter_publications LIMIT 0");
   await postgres.query("SELECT 1 FROM student_chapter_progress LIMIT 0");
 }
+const env = process.env;
+const studentVerificationEmail = !dummyOtpEnabled && env.RESEND_API_KEY && env.STUDENT_FROM_EMAIL
+  ? createResendVerificationEmail(env.RESEND_API_KEY, env.STUDENT_FROM_EMAIL) : undefined;
+const tutor = env.ANTHROPIC_API_KEY && env.TUTOR_MODEL ? { key: env.ANTHROPIC_API_KEY, model: env.TUTOR_MODEL } : undefined;
+const billingOrigin = env.CHECKOUT_ORIGIN ? new URL(env.CHECKOUT_ORIGIN).origin : undefined;
+if (billingOrigin && env.NODE_ENV === "production" && !billingOrigin.startsWith("https://")) {
+  throw Error("Set an HTTPS CHECKOUT_ORIGIN for production.");
+}
+const coupons = env.PAYMENT_COUPONS ? z.record(z.string().regex(/^[A-Z0-9_-]{1,32}$/), z.number().int().min(1).max(90)).parse(JSON.parse(env.PAYMENT_COUPONS)) : undefined;
 const app = createApp({
   adminPassword: ADMIN_PASSWORD,
   secret: SESSION_SECRET,
@@ -47,6 +63,17 @@ const app = createApp({
   dummyOtpEnabled,
   chapterNotesEnabled,
   postgres,
+  studentVerificationEmail,
+  tutor,
+  paidAccessEnabled: env.PAID_ACCESS_ENABLED === "true",
+  billing: {
+    origin: billingOrigin,
+    demo: env.NODE_ENV === "development" && env.PAYMENTS_DEMO === "true",
+    coupons,
+    stripe: billingOrigin && env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET ? { secret: env.STRIPE_SECRET_KEY, webhook: env.STRIPE_WEBHOOK_SECRET } : undefined,
+    razorpay: billingOrigin && env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET && env.RAZORPAY_WEBHOOK_SECRET
+      ? { publicKey: env.RAZORPAY_KEY_ID, secret: env.RAZORPAY_KEY_SECRET, webhook: env.RAZORPAY_WEBHOOK_SECRET } : undefined,
+  },
 });
 const port = Number(process.env.PORT ?? 4000);
 const listening = () => console.log("RoyalPrep API listening on port " + port);

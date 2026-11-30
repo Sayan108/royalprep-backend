@@ -2,6 +2,7 @@ import { createHash, randomInt, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { answerMutationSchema, attemptView, flagMutationSchema, startAttemptSchema, submitSchema, } from "../models/attempt.js";
 import { AttemptNotFound, } from "../repositories/attemptRepository.js";
+import { handoverId } from "../services/handoverId.js";
 export function createAttemptController(repository, questions, practice) {
     const owner = (res) => res.locals.student.email;
     const expire = (attempt, now) => {
@@ -39,16 +40,22 @@ export function createAttemptController(repository, questions, practice) {
                 .json({ error: "Choose valid chapters, question count and duration." });
             return;
         }
-        const { requestId, count, durationMinutes } = parsed.data;
+        const { count, durationMinutes, filter = "all" } = parsed.data;
+        const limited = Boolean(res.locals.limitedCourseAccess);
+        if (limited && (count > 20 || durationMinutes > 20 || filter !== "all")) {
+            res.status(402).json({ error: "Full and filtered mocks are included in a study pass. You can take the free mini mock or Grand Mock." });
+            return;
+        }
+        const requestId = limited ? handoverId("free-mini:" + owner(res)) : parsed.data.requestId;
         const chapters = [...parsed.data.chapters].sort();
         const fingerprint = createHash("sha256")
-            .update(JSON.stringify({ chapters, count, durationMinutes }))
+            .update(JSON.stringify({ chapters, count, durationMinutes, ...(filter === "all" ? {} : { filter }) }))
             .digest("hex");
         const existing = await repository.findRequest(owner(res), requestId);
         if (existing) {
             if (existing.fingerprint !== fingerprint) {
-                res.status(409).json({
-                    error: "This request ID was already used for a different mock.",
+                res.status(limited ? 402 : 409).json({
+                    error: limited ? "You’ve already used your free mini mock. See Plan & billing for more timed mocks." : "This request ID was already used for a different mock.",
                 });
                 return;
             }
@@ -58,7 +65,19 @@ export function createAttemptController(repository, questions, practice) {
             }));
             return;
         }
-        const available = (await questions.listQuestions(true)).filter((question) => chapters.includes(question.chapter));
+        let available = (await questions.listQuestions(true)).filter((question) => chapters.includes(question.chapter));
+        if (filter === "saved") {
+            const saved = new Set((await practice.bookmarks(owner(res))).map(question => question.id));
+            available = available.filter(question => saved.has(question.id));
+        }
+        else if (filter !== "all") {
+            const answers = new Map((await practice.list(owner(res))).map(answer => [answer.questionId, answer]));
+            available = available.filter(question => {
+                const answer = answers.get(question.id);
+                return filter === "new" ? !answer || answer.questionVersion !== question.version
+                    : answer?.questionVersion === question.version && !answer.isCorrect;
+            });
+        }
         if (count > available.length) {
             res.status(422).json({
                 error: `Only ${available.length} published questions are available for the selected chapters.`,

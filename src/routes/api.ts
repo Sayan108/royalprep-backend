@@ -31,6 +31,13 @@ import { createAdminSessionsController } from "../controllers/adminSessionsContr
 import { createNotificationController } from "../controllers/notificationController.js";
 import { createAnalyticsController } from "../controllers/analyticsController.js";
 import { createHandoverLearningController } from "../controllers/handoverLearningController.js";
+import { createStudentProfileController } from "../controllers/studentProfileController.js";
+import { createStudentStudyController } from "../controllers/studentStudyController.js";
+import { createStudentActivityController } from "../controllers/studentActivityController.js";
+import { createGrandMockController } from "../controllers/grandMockController.js";
+import { createStudentBillingController } from "../controllers/studentBillingController.js";
+import { createStudentBilling, type BillingOptions } from "../services/studentBilling.js";
+import { requirePaidAccess, studentEntitlements } from "../middleware/studentEntitlements.js";
 
 export function createApiRouter(config: {
   adminPassword: string;
@@ -39,6 +46,10 @@ export function createApiRouter(config: {
   dummyOtpEnabled?: boolean;
   chapterNotesEnabled?: boolean;
   verificationEmail?: VerificationEmailService;
+  studentVerificationEmail?: VerificationEmailService;
+  billing?: BillingOptions;
+  tutor?: { key: string; model: string };
+  paidAccessEnabled?: boolean;
   postgres: Pool;
 }) {
   const router = Router();
@@ -67,13 +78,19 @@ export function createApiRouter(config: {
     createLearningProductsRepository(config.postgres),
   );
   const dailyChallenges = createDailyChallengeController(
-    createDailyChallengeRepository(config.postgres),
+    createDailyChallengeRepository(config.postgres, config.secret),
   );
   const adminUsers = createAdminUsersController(config.postgres);
   const adminSessions = createAdminSessionsController(config.postgres);
   const notifications = createNotificationController(config.postgres);
   const analytics = createAnalyticsController(config.postgres);
   const handoverLearning = createHandoverLearningController(config.postgres);
+  const studentProfile = createStudentProfileController(config.postgres, config.secret);
+  const studentStudy = createStudentStudyController(config.postgres, config.tutor);
+  const studentActivity = createStudentActivityController(config.postgres);
+  const grandMock = createGrandMockController(config.postgres);
+  const billingOptions = config.billing ?? {};
+  const studentBilling = createStudentBillingController(createStudentBilling(config.postgres, billingOptions), billingOptions);
   const emailService = config.verificationEmail ?? consoleVerificationEmail;
   const auth = createAdminAuth(
     config.adminPassword,
@@ -84,8 +101,10 @@ export function createApiRouter(config: {
   const studentAuth = createDummyUserAuth(
     config.dummyOtpEnabled ?? false,
     config.postgres,
-    emailService,
+    config.studentVerificationEmail ?? emailService,
+    config.studentVerificationEmail ? config.secret : undefined,
   );
+  const courseAccess = studentEntitlements(config.postgres, config.paidAccessEnabled ?? false);
   const requireChapterNotes: RequestHandler = (_req, res, next) => {
     if (!config.chapterNotesEnabled) {
       res.status(503).json({ error: "Chapter notes are not enabled." });
@@ -183,10 +202,22 @@ export function createApiRouter(config: {
   router.get("/public/site/hero", hero.publicHero);
   router.get("/public/orientation-guide", orientationGuide.publicGuide);
   router.get("/public/learning-resources", learningProducts.publicResources);
-  router.get("/public/flashcard-decks", learningProducts.decks);
+  router.get("/public/flashcard-decks", (_req, res, next) => {
+    res.locals.limitedCourseAccess = config.paidAccessEnabled;
+    next();
+  }, learningProducts.decks);
   router.get("/public/daily-mock/leaderboard", dailyChallenges.leaderboard);
   router.get("/public/catalog-summary", questions.catalogSummary);
   router.get("/public/chapters", questions.listChapters);
+  router.get("/public/course-catalog", studentStudy.catalog);
+  router.get("/public/course-catalog/:slug/sample", studentStudy.sample);
+  router.get("/public/daily-question", studentStudy.dailyQuestion);
+  router.post("/public/daily-question/answer", studentStudy.dailyQuestionAnswer);
+  router.get("/public/grand-mock", grandMock.info);
+  router.get("/public/grand-mock/leaderboard", grandMock.leaderboard);
+  router.get("/public/plans", studentBilling.catalog);
+  router.post("/public/leads", rateLimit({ windowMs: 3_600_000, limit: 10 }), studentStudy.lead);
+  router.post("/webhooks/:gateway", studentBilling.webhook);
   router.use(
     "/student",
     (_req, res, next) => {
@@ -194,19 +225,21 @@ export function createApiRouter(config: {
       next();
     },
     studentAuth.requireStudent,
+    courseAccess,
   );
   router.use("/student/chapters", requireChapterNotes);
   router.get("/student/chapters", chapters.listStudent);
   router.get("/student/chapters/:id", chapters.readStudent);
   router.put("/student/chapters/:id/progress", chapters.saveProgress);
   router.get("/student/handover/revision-packs", handoverLearning.packs);
-  router.get("/student/handover/revision-packs/:code", handoverLearning.pack);
+  router.get("/student/handover/revision-packs/:code", requirePaidAccess, handoverLearning.pack);
   router.get("/student/handover/recall-catalog", handoverLearning.recallCatalog);
   router.get("/student/handover/recalls", handoverLearning.recalls);
   router.get("/student/study-plan", plans.read);
   router.put("/student/study-plan", plans.write);
   router.get("/student/attempts", attempts.list);
   router.get("/student/attempt-analytics", analytics.chapterAnalytics);
+  router.get("/student/practice-performance", analytics.practicePerformance);
   router.get("/student/mistakes", attempts.mistakes);
   router.post("/student/attempts", attempts.start);
   router.get("/student/attempts/:id", attempts.get);
@@ -214,13 +247,40 @@ export function createApiRouter(config: {
   router.put("/student/attempts/:id/flags/:questionId", attempts.flag);
   router.post("/student/attempts/:id/submit", attempts.submit);
   router.get("/student/flashcards", flashcards.list);
+  router.get("/student/flashcard-decks", learningProducts.decks);
   router.post("/student/flashcards", flashcards.create);
   router.post("/student/flashcards/:id/review", flashcards.review);
   router.get("/student/daily-quiz", dailyChallenges.quiz);
+  router.put("/student/daily-quiz/answers", dailyChallenges.saveQuiz);
   router.post("/student/daily-quiz/submit", dailyChallenges.submitQuiz);
   router.get("/student/daily-mock", dailyChallenges.mock);
+  router.put("/student/daily-mock/answers", dailyChallenges.saveMock);
   router.post("/student/daily-mock/submit", dailyChallenges.submitMock);
   router.get("/student/saved-resources", learningProducts.saved);
+  router.get("/student/profile", studentProfile.get);
+  router.patch("/student/profile", studentProfile.update);
+  router.get("/student/profile/export", studentProfile.exportData);
+  router.get("/student/devices", studentProfile.devices);
+  router.delete("/student/devices/:id", studentProfile.revokeDevice);
+  router.get("/student/referral", studentProfile.referral);
+  router.get("/student/search", studentStudy.search);
+  router.get("/student/tutor", studentStudy.tutorStatus);
+  router.post("/student/tutor", studentStudy.tutor);
+  router.get("/student/goal", studentActivity.goal);
+  router.get("/student/notifications", studentActivity.inbox);
+  router.post("/student/notifications/read", studentActivity.markInbox);
+  router.put("/student/notifications/:id", studentActivity.markNotification);
+  router.get("/student/recall-progress/:source", studentActivity.recallProgress);
+  router.get("/student/recall-progress/:source/review", studentActivity.recallReview);
+  router.post("/student/recall-progress/:source/:id/answer", studentActivity.answerRecall);
+  router.post("/student/recall-progress/:source/:id/grade", studentActivity.gradeRecall);
+  router.get("/student/grand-mock", grandMock.info);
+  router.post("/student/grand-mock/start", grandMock.start);
+  router.get("/student/grand-mock/leaderboard", grandMock.leaderboard);
+  router.get("/student/billing", studentBilling.history);
+  router.post("/student/billing/quote", studentBilling.quote);
+  router.post("/student/billing/checkout", studentBilling.checkout);
+  router.post("/student/billing/demo/:id", studentBilling.demo);
   router.put("/student/saved-resources/:id", learningProducts.toggleSaved);
   router.delete("/student/flashcards/:id", flashcards.remove);
   router.use(
@@ -230,9 +290,12 @@ export function createApiRouter(config: {
       next();
     },
     studentAuth.requireStudent,
+    courseAccess,
   );
   router.get("/practice/questions", questions.listPractice);
   router.get("/practice/answers", questions.practiceAnswers);
+  router.get("/practice/bookmarks", questions.bookmarks);
+  router.put("/practice/bookmarks/:id", questions.setBookmark);
   router.post("/practice/questions/:id/answer", questions.answer);
   router.post(
     "/practice/questions/:id/reports",

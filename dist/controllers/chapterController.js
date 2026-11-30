@@ -111,6 +111,10 @@ export function createChapterController(repository) {
             res.status(404).json({ error: "Published chapter not found." });
             return;
         }
+        if (res.locals.limitedCourseAccess && !content.content.catalog?.freeSample) {
+            res.status(402).json({ error: "This chapter is included in a study pass. See Plan & billing." });
+            return;
+        }
         const student = res.locals.student;
         const progress = await repository.readProgress(student.email, id.data);
         res.json({ id: id.data, ...content, progress: progress ?? null });

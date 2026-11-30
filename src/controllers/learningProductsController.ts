@@ -56,8 +56,10 @@ export function createLearningProductsController(
     );
     res.json({ saved: req.body.saved });
   };
-  const decks: RequestHandler = async (_req, res) =>
-    res.json(await repository.decks(true));
+  const decks: RequestHandler = async (_req, res) => {
+    const published = await repository.decks(true);
+    res.json(res.locals.limitedCourseAccess ? published.slice(0, 2) : published);
+  };
   const adminDecks: RequestHandler = async (_req, res) =>
     res.json(await repository.decks(false));
   const saveDeck: RequestHandler = async (req, res) => {

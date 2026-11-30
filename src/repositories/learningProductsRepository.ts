@@ -42,7 +42,8 @@ export function createLearningProductsRepository(pool: Pool) {
     async saved(ownerEmail: string) {
       const result = await pool.query(
         `SELECT r.id, r.kind, r.title, r.summary, r.body, r.published
-        FROM learning_resources r JOIN saved_learning_resources s ON s.resource_id=r.id WHERE s.owner_email=$1 ORDER BY s.created_at DESC`,
+        FROM learning_resources r JOIN saved_learning_resources s ON s.resource_id=r.id
+        WHERE s.owner_email=$1 AND r.published=true ORDER BY s.created_at DESC`,
         [ownerEmail],
       );
       return result.rows.map(mapResource);

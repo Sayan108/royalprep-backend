@@ -7,8 +7,9 @@ export const startAttemptSchema = z
         .min(1)
         .max(100)
         .refine((values) => new Set(values).size === values.length),
-    count: z.number().int().min(1).max(100),
+    count: z.number().int().min(1).max(180),
     durationMinutes: z.number().int().min(1).max(240),
+    filter: z.enum(["all", "new", "incorrect", "saved"]).optional(),
 })
     .strict();
 export const answerMutationSchema = z

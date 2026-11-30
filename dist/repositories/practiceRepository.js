@@ -1,3 +1,4 @@
+import { recordStudyQuestion } from "../services/studyActivity.js";
 export class PracticeNotFound extends Error {
 }
 export class PracticeConflict extends Error {
@@ -6,6 +7,24 @@ export class PracticeInvalidOption extends Error {
 }
 export function createPracticeRepository(pool) {
     return {
+        async bookmarks(owner, limited = false) {
+            const result = await pool.query(`SELECT q.id, q.version, q.chapter, q.stem, q.options
+         FROM student_question_bookmarks b JOIN questions q ON q.id=b.question_id
+         WHERE b.owner_email=$1 AND q.published=true${limited ? " AND q.sequence % 5 = 1" : ""}
+         ORDER BY b.saved_at DESC, q.id`, [owner]);
+            return result.rows;
+        },
+        async setBookmark(owner, id, saved) {
+            if (!saved) {
+                await pool.query("DELETE FROM student_question_bookmarks WHERE owner_email=$1 AND question_id=$2", [owner, id]);
+                return;
+            }
+            const question = await pool.query("SELECT id FROM questions WHERE id=$1 AND published=true", [id]);
+            if (!question.rows.length)
+                throw new PracticeNotFound();
+            await pool.query(`INSERT INTO student_question_bookmarks (owner_email, question_id) VALUES ($1,$2)
+         ON CONFLICT (owner_email, question_id) DO NOTHING`, [owner, id]);
+        },
         async list(owner) {
             const result = await pool.query(`SELECT question_id AS "questionId", question_version AS "questionVersion", chapter, stem,
           selected_option AS selected, correct_option AS correct, explanation, answered_at AS "answeredAt"
@@ -28,6 +47,7 @@ export function createPracticeRepository(pool) {
                     throw new PracticeConflict();
                 if (option >= question.options.length)
                     throw new PracticeInvalidOption();
+                const answeredAt = Date.now();
                 await client.query(`INSERT INTO student_practice_answers
            (owner_email, question_id, question_version, chapter, stem, selected_option, correct_option, explanation, answered_at)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -43,8 +63,9 @@ export function createPracticeRepository(pool) {
                     option,
                     question.correct,
                     question.explanation,
-                    Date.now(),
+                    answeredAt,
                 ]);
+                await recordStudyQuestion(client, owner, "practice", id, answeredAt);
                 await client.query("COMMIT");
                 return {
                     correct: question.correct,

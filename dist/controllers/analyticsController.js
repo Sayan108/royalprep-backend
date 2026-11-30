@@ -29,5 +29,15 @@ export function createAnalyticsController(pool) {
         }))
             .sort((a, b) => a.chapter.localeCompare(b.chapter)));
     };
-    return { chapterAnalytics };
+    const practicePerformance = async (_req, res) => {
+        const result = await pool.query(`SELECT chapter, count(*) AS questions,
+        sum(CASE WHEN selected_option=correct_option THEN 1 ELSE 0 END) AS correct
+       FROM student_practice_answers WHERE owner_email=$1 GROUP BY chapter ORDER BY chapter`, [res.locals.student.email]);
+        res.json(result.rows.map((row) => ({
+            chapter: row.chapter,
+            questions: Number(row.questions),
+            correct: Number(row.correct),
+        })));
+    };
+    return { chapterAnalytics, practicePerformance };
 }

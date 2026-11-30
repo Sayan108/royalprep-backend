@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { recordStudyQuestion } from "../services/studyActivity.js";
 
 export class PracticeNotFound extends Error {}
 export class PracticeConflict extends Error {}
@@ -17,6 +18,41 @@ type PracticeAnswerRow = {
 
 export function createPracticeRepository(pool: Pool) {
   return {
+    async bookmarks(owner: string, limited = false) {
+      const result = await pool.query<{
+        id: string;
+        version: number;
+        chapter: string;
+        stem: string;
+        options: string[];
+      }>(
+        `SELECT q.id, q.version, q.chapter, q.stem, q.options
+         FROM student_question_bookmarks b JOIN questions q ON q.id=b.question_id
+         WHERE b.owner_email=$1 AND q.published=true${limited ? " AND q.sequence % 5 = 1" : ""}
+         ORDER BY b.saved_at DESC, q.id`,
+        [owner],
+      );
+      return result.rows;
+    },
+    async setBookmark(owner: string, id: string, saved: boolean) {
+      if (!saved) {
+        await pool.query(
+          "DELETE FROM student_question_bookmarks WHERE owner_email=$1 AND question_id=$2",
+          [owner, id],
+        );
+        return;
+      }
+      const question = await pool.query(
+        "SELECT id FROM questions WHERE id=$1 AND published=true",
+        [id],
+      );
+      if (!question.rows.length) throw new PracticeNotFound();
+      await pool.query(
+        `INSERT INTO student_question_bookmarks (owner_email, question_id) VALUES ($1,$2)
+         ON CONFLICT (owner_email, question_id) DO NOTHING`,
+        [owner, id],
+      );
+    },
     async list(owner: string) {
       const result = await pool.query<PracticeAnswerRow>(
         `SELECT question_id AS "questionId", question_version AS "questionVersion", chapter, stem,
@@ -50,6 +86,7 @@ export function createPracticeRepository(pool: Pool) {
         if (!question?.published) throw new PracticeNotFound();
         if (question.version !== version) throw new PracticeConflict();
         if (option >= question.options.length) throw new PracticeInvalidOption();
+        const answeredAt = Date.now();
         await client.query(
           `INSERT INTO student_practice_answers
            (owner_email, question_id, question_version, chapter, stem, selected_option, correct_option, explanation, answered_at)
@@ -67,9 +104,10 @@ export function createPracticeRepository(pool: Pool) {
             option,
             question.correct,
             question.explanation,
-            Date.now(),
+            answeredAt,
           ],
         );
+        await recordStudyQuestion(client, owner, "practice", id, answeredAt);
         await client.query("COMMIT");
         return {
           correct: question.correct,

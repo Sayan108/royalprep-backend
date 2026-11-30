@@ -53,7 +53,7 @@ export function createQuestionController(
       res.status(422).json({ error: "Provide a valid chapter filter." });
       return;
     }
-    const questions = await service.listPracticeQuestions(chapter.data);
+    const questions = await service.listPracticeQuestions(chapter.data, res.locals.limitedCourseAccess);
     res.set("Cache-Control", "no-store").json(questions);
   };
   const listQuestions: RequestHandler = async (_req, res) => {
@@ -62,6 +62,26 @@ export function createQuestionController(
   const practiceAnswers: RequestHandler = async (_req, res) => {
     const { email } = res.locals.student as { email: string };
     res.json(await practice.list(email));
+  };
+  const bookmarks: RequestHandler = async (_req, res) => {
+    res.json(await practice.bookmarks(res.locals.student.email, res.locals.limitedCourseAccess));
+  };
+  const setBookmark: RequestHandler = async (req, res) => {
+    const parsed = z.object({ saved: z.boolean() }).strict().safeParse(req.body);
+    if (!parsed.success || typeof req.params.id !== "string" || req.params.id.length > 120) {
+      res.status(422).json({ error: "Provide a question ID and saved status." });
+      return;
+    }
+    if (parsed.data.saved && res.locals.limitedCourseAccess && !await service.isFreeQuestion(req.params.id)) {
+      res.status(402).json({ error: "This question is included in a study pass." }); return;
+    }
+    try {
+      await practice.setBookmark(res.locals.student.email, req.params.id, parsed.data.saved);
+      res.json(parsed.data);
+    } catch (error) {
+      if (!(error instanceof PracticeNotFound)) throw error;
+      res.status(404).json({ error: "Question is not currently available." });
+    }
   };
   const listReports: RequestHandler = async (_req, res) => {
     res.json(await service.listReports());
@@ -135,6 +155,9 @@ export function createQuestionController(
       return;
     }
     const { email } = res.locals.student as { email: string };
+    if (res.locals.limitedCourseAccess && !await service.isFreeQuestion(String(req.params.id))) {
+      res.status(402).json({ error: "This question is included in a study pass." }); return;
+    }
     try {
       res
         .set("Cache-Control", "no-store")
@@ -194,6 +217,8 @@ export function createQuestionController(
     listChapters,
     listPractice,
     practiceAnswers,
+    bookmarks,
+    setBookmark,
     listQuestions,
     listReports,
     create,

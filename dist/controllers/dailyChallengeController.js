@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DailyInvalidAnswer } from "../repositories/dailyChallengeRepository.js";
+import { DailyExpired, DailyInvalidAnswer, DailyUnavailable } from "../repositories/dailyChallengeRepository.js";
 const answersSchema = z
     .object({
     answers: z.record(z.string().min(1), z.number().int().min(0).max(4)),
@@ -13,10 +13,19 @@ const challengeSchema = z
     durationMinutes: z.number().int().min(1).max(240),
 })
     .strict();
-const today = () => new Date().toISOString().slice(0, 10);
+const today = (kind) => new Date(Date.now() - (kind === "mock" ? 21_600_000 : 0)).toISOString().slice(0, 10);
 export function createDailyChallengeController(repository) {
     const owner = (res) => res.locals.student.email;
-    const get = (kind) => async (_req, res) => res.json(await repository.get(kind, today(), owner(res)));
+    const get = (kind) => async (_req, res) => {
+        try {
+            res.json(await repository.get(kind, today(kind), owner(res)));
+        }
+        catch (error) {
+            if (!(error instanceof DailyUnavailable))
+                throw error;
+            res.status(404).json({ error: error.message });
+        }
+    };
     const submit = (kind) => async (req, res) => {
         const parsed = answersSchema.safeParse(req.body);
         if (!parsed.success) {
@@ -24,17 +33,46 @@ export function createDailyChallengeController(repository) {
             return;
         }
         try {
-            res.json(await repository.submit(kind, today(), owner(res), parsed.data.answers));
+            res.json(await repository.submit(kind, today(kind), owner(res), parsed.data.answers));
         }
         catch (error) {
             if (error instanceof DailyInvalidAnswer) {
                 res.status(422).json({ error: "Choose an available answer for each question." });
                 return;
             }
+            if (error instanceof DailyExpired || error instanceof DailyUnavailable) {
+                res.status(error instanceof DailyExpired ? 409 : 404).json({ error: error.message });
+                return;
+            }
             throw error;
         }
     };
-    const leaderboard = async (req, res) => res.json(await repository.leaderboard(typeof req.query.date === "string" ? req.query.date : today()));
+    const save = (kind) => async (req, res) => {
+        const parsed = answersSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(422).json({ error: "Provide valid answers." });
+            return;
+        }
+        try {
+            await repository.save(kind, today(kind), owner(res), parsed.data.answers);
+            res.json({ ok: true });
+        }
+        catch (error) {
+            if (error instanceof DailyInvalidAnswer || error instanceof DailyExpired || error instanceof DailyUnavailable) {
+                res.status(error instanceof DailyExpired ? 409 : 422).json({ error: error.message || "Choose valid answers." });
+                return;
+            }
+            throw error;
+        }
+    };
+    const leaderboard = async (req, res) => {
+        const date = z.string().date().safeParse(req.query.date ?? today("mock"));
+        if (!date.success) {
+            res.status(422).json({ error: "Provide a valid leaderboard date." });
+            return;
+        }
+        res.json(await repository.leaderboard(date.data));
+    };
     const adminList = async (_req, res) => res.json(await repository.adminChallenges());
     const adminSave = async (req, res) => {
         const parsed = challengeSchema.safeParse(req.body);
@@ -50,6 +88,8 @@ export function createDailyChallengeController(repository) {
         submitQuiz: submit("quiz"),
         mock: get("mock"),
         submitMock: submit("mock"),
+        saveQuiz: save("quiz"),
+        saveMock: save("mock"),
         leaderboard,
         adminList,
         adminSave,

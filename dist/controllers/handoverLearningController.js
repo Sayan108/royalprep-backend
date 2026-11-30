@@ -6,6 +6,7 @@ const filterSchema = z.object({
     chapter: z.string().min(1).max(64).optional(),
     sitting: z.string().max(64).optional(),
     offset: z.string().regex(/^\d{1,6}$/).optional(),
+    mode: z.enum(["study", "practice"]).optional(),
 }).strict();
 export function createHandoverLearningController(pool) {
     const packs = async (_req, res) => {
@@ -47,9 +48,11 @@ export function createHandoverLearningController(pool) {
             res.status(422).json({ error: "Invalid recall filters." });
             return;
         }
-        const { source, chapter, sitting, offset = "0" } = parsed.data;
+        const { source, chapter, sitting, offset = "0", mode } = parsed.data;
         const values = [source];
         let where = "source=$1";
+        if (res.locals.limitedCourseAccess)
+            where += " AND id IN (SELECT id FROM handover_recall_questions WHERE source=$1 ORDER BY id LIMIT 10)";
         if (chapter) {
             values.push(chapter);
             where += ` AND chapter_code=$${values.length}`;
@@ -62,7 +65,15 @@ export function createHandoverLearningController(pool) {
             pool.query(`SELECT content FROM handover_recall_questions WHERE ${where} ORDER BY id LIMIT 20 OFFSET $${values.length + 1}`, [...values, offset]),
             pool.query(`SELECT count(*) AS total FROM handover_recall_questions WHERE ${where}`, values),
         ]);
-        res.json({ items: items.rows.map((row) => row.content), total: Number(count.rows[0].total), offset: Number(offset), limit: 20 });
+        res.json({
+            items: items.rows.map((row) => {
+                if (mode !== "practice")
+                    return row.content;
+                const { id, stem, options, topic, number, sitting: examSitting } = row.content;
+                return { id, stem, options, topic, number, sitting: examSitting };
+            }),
+            total: Number(count.rows[0].total), offset: Number(offset), limit: 20,
+        });
     };
     return { packs, pack, recallCatalog, recalls };
 }
