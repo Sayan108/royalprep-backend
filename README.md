@@ -32,7 +32,9 @@ Account deactivation is a soft deletion that retains all records. Older backend 
 
 ## Deployment
 
-For Render, use the repository root as the service root, `npm ci --include=dev && npm run build` as the build command, and `npm start` as the start command. Set `HOST=0.0.0.0`, `NODE_ENV=production`, `DUMMY_OTP_ENABLED=false`, the required credentials and the PostgreSQL connection via environment settings. Render supplies `PORT`. Apply the migrations using a safe, authorized database procedure before starting this backend; deploy the backend before frontends using the practice-answer API.
+For Render, use the repository root as the service root, `npm ci --include=dev && npm run build` as the build command, and `npm start` as the start command. Set `HOST=0.0.0.0`, `NODE_ENV=production`, `DUMMY_OTP_ENABLED=false`, the required credentials and the PostgreSQL connection via environment settings. Render supplies `PORT`. On startup the backend applies all pending migrations before accepting requests; include the `migrations` directory in the deployment and grant the database user the required schema permissions. Migrations are serialized across instances and tracked with checksums, so redeploys do not reapply them. Back up the database before deploying schema changes and deploy the backend before frontends using the practice-answer API.
+
+Automatic migration expects an empty database or one previously managed by this migration runner. It does not repair manually dropped tables or adopt an untracked existing schema; restore from backup or reconcile such databases using an authorized migration procedure. Migration errors stop startup.
 
 For a PostgreSQL server with a private CA, supply the CA via a secret file and configure certificate and hostname verification with `sslmode=verify-full` and `sslrootcert`. Never disable certificate verification. Chapter notes are enabled by default; `CHAPTER_NOTES_ENABLED=false` disables the backend feature and `VITE_CHAPTER_NOTES_ENABLED=false` disables it in a frontend build. Remove any existing `false` overrides, or set both variables to `true`, when deploying the backend and frontends together.
 

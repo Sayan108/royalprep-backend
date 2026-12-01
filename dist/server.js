@@ -1,6 +1,7 @@
 import "dotenv/config";
 import pg from "pg";
 import { createApp } from "./app.js";
+import { logMigrations, migratePostgres } from "./migratePostgres.js";
 import { attachNotificationWebSocket } from "./realtime/notificationWebSocket.js";
 import { createResendVerificationEmail } from "./services/verificationEmail.js";
 import { z } from "zod";
@@ -19,6 +20,13 @@ if (dummyOtpEnabled && process.env.NODE_ENV !== "development") {
 if (!DATABASE_URL)
     throw Error("Set DATABASE_URL for PostgreSQL storage.");
 const postgres = new pg.Pool({ connectionString: DATABASE_URL });
+try {
+    logMigrations(await migratePostgres(postgres));
+}
+catch (error) {
+    await postgres.end();
+    throw error;
+}
 await postgres.query("SELECT 1 FROM questions LIMIT 0");
 await postgres.query("SELECT 1 FROM question_reports LIMIT 0");
 await postgres.query("SELECT 1 FROM hero_state LIMIT 0");
