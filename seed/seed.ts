@@ -391,6 +391,12 @@ try {
     [demoEmail, secondDemoEmail],
   );
   await client.query(
+    `INSERT INTO student_profiles (email, name, exam_date)
+     VALUES ($1, $2, $3), ($4, $5, NULL)
+     ON CONFLICT (email) DO NOTHING`,
+    [demoEmail, "Demo Student", plan.targetDate, secondDemoEmail, "Revision Student"],
+  );
+  await client.query(
     `INSERT INTO student_study_plans (owner_email, version, plan)
      VALUES ($1, 1, $2::jsonb)
      ON CONFLICT (owner_email) DO UPDATE SET version=1, plan=EXCLUDED.plan, updated_at=now()`,
@@ -494,6 +500,7 @@ try {
     id: "55555555-5555-4555-8555-555555555551",
     requestId: "66666666-6666-4666-8666-666666666661",
     fingerprint: "seed-submitted",
+    title: "Core sciences mock",
     version: 2,
     status: "submitted",
     createdAt: Date.now() - 3_600_000,
@@ -526,6 +533,7 @@ try {
     id: "55555555-5555-4555-8555-555555555552",
     requestId: "66666666-6666-4666-8666-666666666662",
     fingerprint: "seed-active",
+    title: "Mixed revision mock",
     version: 1,
     status: "active",
     createdAt: Date.now(),

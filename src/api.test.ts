@@ -108,6 +108,7 @@ async function createTestApi(t: TestContext, config: ApiConfig) {
     "019_student_handover_features.sql",
     "020_student_billing.sql",
     "021_mock_blueprints_and_calendar.sql",
+    "023_goal_event_time.sql",
   ]) {
     let sql = await readFile(
       new URL(`../migrations/${migration}`, import.meta.url),
@@ -158,6 +159,24 @@ async function signInStudent(
   assert.equal(verified.status, 200);
   return { Authorization: "Bearer " + verified.body.token };
 }
+
+test("daily goal groups answered questions by source and local day", async (t) => {
+  const { api, pool } = await createTestApi(t, {
+    adminPassword: "test-password-long",
+    secret: "secret".repeat(10),
+    dummyOtpEnabled: true,
+  });
+  const route = "/api/student/goal";
+  const student = await signInStudent(api);
+  const other = await signInStudent(api, "other@example.com");
+  const today = new Date().toISOString().slice(0, 10);
+  await pool.query(
+    "INSERT INTO daily_quiz_attempts (owner_email, challenge_date, answers, total, submitted_at) VALUES ($1,$2,$3::jsonb,10,now())",
+    ["student@example.com", today, JSON.stringify({ one: 0, two: 1 })],
+  );
+  assert.deepEqual((await api.get(route).set(student).expect(200)).body, { done: 2, target: 100, streak: 0, bySource: { "Daily quiz": 2 } });
+  assert.deepEqual((await api.get(route).set(other).expect(200)).body, { done: 0, target: 100, streak: 0, bySource: {} });
+});
 
 test("practice bookmarks and accuracy are private and saved questions omit answers", async (t) => {
   const { api, pool } = await createTestApi(t, {
@@ -315,6 +334,7 @@ test("handover chapter import preserves documents and refuses changed records", 
     secret: "secret".repeat(10),
     dummyOtpEnabled: true,
     chapterNotesEnabled: true,
+    paidAccessEnabled: true,
   });
   const source = [{ code: "P1-01", title: "Test chapter", slug: "test", paper: 1, subject: "Anatomy", status: "published", toc: [{ title: "Section", previouslyAsked: true }], summary: "Summary", freeSample: true, revisePack: true, mcqCount: 1 }];
   const html = "<html><body><h1>Full notes</h1></body></html>";
@@ -327,6 +347,14 @@ test("handover chapter import preserves documents and refuses changed records", 
     assert.equal(await insertHandoverChapters(client, chapters), 1);
     assert.equal(await insertHandoverChapters(client, chapters), 0);
     const auth = await signInStudent(api);
+    const locked = prepareHandoverChapters([{ ...source[0], code: "P1-02", slug: "locked", freeSample: false }], new Map([["P1-02", html]]));
+    assert.equal(await insertHandoverChapters(client, locked), 1);
+    const { body: summaries } = await api.get("/api/student/chapters").set(auth).expect(200);
+    assert.deepEqual(summaries.find((item: { id: string }) => item.id === chapters[0].id).sectionTitles, ["Section"]);
+    assert.equal(summaries.find((item: { id: string }) => item.id === locked[0].id).canRead, false);
+    await api.get(`/api/student/chapters/${locked[0].id}`).set(auth).expect(402);
+    await api.put(`/api/student/chapters/${locked[0].id}/progress`).set(auth)
+      .send({ expectedVersion: 0, revision: 1, sectionId: locked[0].content.sections[0].id }).expect(402);
     const response = await api.get(`/api/student/chapters/${chapters[0].id}`).set(auth);
     assert.equal(response.status, 200);
     assert.equal(response.body.content.documentHtml, html);

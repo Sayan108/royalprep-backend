@@ -118,6 +118,7 @@ export function createDummyUserAuth(
     const device = typeof req.body?.deviceId === "string" &&
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(req.body.deviceId) ? req.body.deviceId : undefined;
     const client = await postgres.connect();
+    let isNewAccount = false;
     try {
       await client.query("BEGIN");
       const created = await client.query(
@@ -129,8 +130,9 @@ export function createDummyUserAuth(
         res.status(403).json({ error: "This account is unavailable." });
         return;
       }
+      isNewAccount = created.rows.length > 0;
       const referral = req.body?.referral;
-      if (created.rows.length && typeof referral === "string" && /^[a-f0-9]{16}$/.test(referral)) {
+      if (isNewAccount && typeof referral === "string" && /^[a-f0-9]{16}$/.test(referral)) {
         const referrer = await client.query<{ email: string }>("SELECT email FROM student_profiles WHERE referral_code=$1 AND email<>$2", [referral, email]);
         if (referrer.rows[0])
           await client.query("INSERT INTO student_profiles (email,referred_by) VALUES ($1,$2)", [email, referrer.rows[0].email]);
@@ -152,7 +154,7 @@ export function createDummyUserAuth(
       await client.query("ROLLBACK");
       throw error;
     } finally { client.release(); }
-    res.json({ token, user: { email }, expiresAt });
+    res.json({ token, user: { email }, expiresAt, isNewAccount });
   };
 
   const requireStudent: RequestHandler = async (req, res, next) => {

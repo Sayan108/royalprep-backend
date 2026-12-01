@@ -35,3 +35,9 @@ Account deactivation is a soft deletion that retains all records. Older backend 
 For Render, use the repository root as the service root, `npm ci --include=dev && npm run build` as the build command, and `npm start` as the start command. Set `HOST=0.0.0.0`, `NODE_ENV=production`, `DUMMY_OTP_ENABLED=false`, the required credentials and the PostgreSQL connection via environment settings. Render supplies `PORT`. Apply the migrations using a safe, authorized database procedure before starting this backend; deploy the backend before frontends using the practice-answer API.
 
 For a PostgreSQL server with a private CA, supply the CA via a secret file and configure certificate and hostname verification with `sslmode=verify-full` and `sslrootcert`. Never disable certificate verification. Chapter notes are enabled by default; `CHAPTER_NOTES_ENABLED=false` disables the backend feature and `VITE_CHAPTER_NOTES_ENABLED=false` disables it in a frontend build. Remove any existing `false` overrides, or set both variables to `true`, when deploying the backend and frontends together.
+
+## Local demo cohort
+
+After applying migrations, running the base seed and importing the handover questions and chapter notes, run `npm run seed:demo` against a local PostgreSQL database. It adds 100 synthetic leaderboard participants and populates the existing preview account with practice, chapter reading progress and mock results. It uses stable fixture IDs and keeps existing results when rerun. Daily and Grand Mock rankings are populated for the current event windows, so rerun the command when the demo window changes.
+
+With development OTP enabled, use `demo.student@royalprep.test` and code `123456` to open the preview account.

@@ -94,7 +94,7 @@ export function createApiRouter(config: {
   const studentActivity = createStudentActivityController(config.postgres);
   const grandMock = createGrandMockController(config.postgres);
   const billingOptions = config.billing ?? {};
-  const studentBilling = createStudentBillingController(createStudentBilling(config.postgres, billingOptions), billingOptions);
+  const studentBilling = createStudentBillingController(createStudentBilling(config.postgres, billingOptions), billingOptions, config.paidAccessEnabled ?? false);
   const emailService = config.verificationEmail ?? consoleVerificationEmail;
   const auth = createAdminAuth(
     config.adminPassword,
@@ -293,9 +293,11 @@ export function createApiRouter(config: {
   router.post("/student/grand-mock/start", grandMock.start);
   router.get("/student/grand-mock/leaderboard", grandMock.leaderboard);
   router.get("/student/billing", studentBilling.history);
-  router.post("/student/billing/quote", studentBilling.quote);
-  router.post("/student/billing/checkout", studentBilling.checkout);
-  router.post("/student/billing/demo/:id", studentBilling.demo);
+  if (config.paidAccessEnabled) {
+    router.post("/student/billing/quote", studentBilling.quote);
+    router.post("/student/billing/checkout", studentBilling.checkout);
+    router.post("/student/billing/demo/:id", studentBilling.demo);
+  }
   router.put("/student/saved-resources/:id", learningProducts.toggleSaved);
   router.delete("/student/flashcards/:id", flashcards.remove);
   router.use(

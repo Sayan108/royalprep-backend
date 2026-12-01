@@ -67,7 +67,6 @@ const app = createApp({
   postgres,
   studentVerificationEmail,
   tutor,
-  paidAccessEnabled: env.PAID_ACCESS_ENABLED === "true",
   billing: {
     origin: billingOrigin,
     demo: env.NODE_ENV === "development" && env.PAYMENTS_DEMO === "true",

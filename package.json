@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "node --import tsx --test src/api.test.ts src/postgres.test.ts src/realtime/notificationWebSocket.test.ts",
-    "seed": "tsx seed/seed.ts"
+    "seed": "tsx seed/seed.ts",
+    "seed:demo": "tsx seed/demo-cohort.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

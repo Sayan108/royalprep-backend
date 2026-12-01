@@ -39,7 +39,11 @@ export function createChapterController(
   };
   const listStudent: RequestHandler = async (_req, res) => {
     const student = res.locals.student as { email: string };
-    res.json(await repository.listPublished(student.email));
+    const chapters = await repository.listPublished(student.email);
+    res.json(chapters.map(chapter => ({
+      ...chapter,
+      canRead: !res.locals.limitedCourseAccess || chapter.freeSample === true,
+    })));
   };
   const getAdmin: RequestHandler = async (req, res) => {
     const id = idSchema.safeParse(req.params.id);
@@ -154,6 +158,13 @@ export function createChapterController(
           "Provide a valid section, chapter revision and progress version.",
       });
       return;
+    }
+    if (res.locals.limitedCourseAccess) {
+      const chapter = await repository.readPublished(id.data);
+      if (chapter && !chapter.content.catalog?.freeSample) {
+        res.status(402).json({ error: "This chapter is included in a study pass. See Plan & billing." });
+        return;
+      }
     }
     const student = res.locals.student as { email: string };
     res.json(

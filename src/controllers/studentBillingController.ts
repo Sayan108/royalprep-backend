@@ -31,8 +31,18 @@ function billingHandler(handler: RequestHandler): RequestHandler {
   };
 }
 
-export function createStudentBillingController(billing: ReturnType<typeof createStudentBilling>, options: BillingOptions) {
-  const catalog: RequestHandler = (_req, res) => { res.json({ plans, enabled: billing.enabled, demo: Boolean(options.demo) }); };
+export function createStudentBillingController(billing: ReturnType<typeof createStudentBilling>, options: BillingOptions, paidAccess: boolean) {
+  const catalog: RequestHandler = (_req, res) => {
+    if (paidAccess) {
+      res.json({ plans, enabled: billing.enabled, demo: Boolean(options.demo) });
+      return;
+    }
+    const freePlans = plans.filter(plan => plan.id === "free").map(plan => ({
+      ...plan,
+      features: ["All published study resources", "Full question bank and mocks", "AI tutor access"],
+    }));
+    res.json({ plans: freePlans, enabled: { INR: false, GBP: false, USD: false }, demo: false });
+  };
   const checkout: RequestHandler = billingHandler(async (req, res) => {
     const input = quoteInput.safeParse(req.body);
     if (!input.success) { res.status(422).json({ error: "Choose a plan and billing country." }); return; }

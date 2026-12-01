@@ -104,16 +104,20 @@ export function createChapterRepository(pool: Pool) {
         code: string | null;
         practiceChapter: string | null;
         freeSample: string | null;
+        toc: { title: string }[] | null;
+        sections: { title: string }[];
       }>(
         `SELECT d.id, r.revision, r.content->>'title' AS title, p.updated_at AS "lastReadAt",
            r.content->'catalog'->>'code' AS code, r.content->>'practiceChapter' AS "practiceChapter",
-           r.content->'catalog'->>'freeSample' AS "freeSample" FROM chapter_documents d
+           r.content->'catalog'->>'freeSample' AS "freeSample",
+           r.content->'catalog'->'toc' AS toc, r.content->'sections' AS sections FROM chapter_documents d
          JOIN chapter_revisions r ON r.chapter_id=d.id AND r.revision=d.published_revision
          LEFT JOIN student_chapter_progress p ON p.chapter_id=d.id AND p.owner_email=$1 ORDER BY d.id`,
         [owner],
       );
-      return orderedChapters(result.rows.map(({ code, practiceChapter, freeSample, ...chapter }) => ({
+      return orderedChapters(result.rows.map(({ code, practiceChapter, freeSample, toc, sections, ...chapter }) => ({
         ...chapter, ...chapterPlacement(practiceChapter || chapter.title, code ?? undefined),
+        sectionTitles: (toc?.length ? toc : sections).map(({ title }) => title),
         ...(practiceChapter ? { practiceChapter } : {}), ...(freeSample === "true" ? { freeSample: true } : {}),
       })));
     },

@@ -14,7 +14,7 @@ const plain = (html: string) => html.replace(/<(?:style|svg|script)\b[^>]*>[\s\S
 const querySchema = z.string().trim().min(2).max(120);
 const tutorInput = z.object({ question: z.string().trim().max(1000), contextQuestionId: z.string().max(120).optional() })
   .strict().refine(value => value.question.length >= 3 || value.contextQuestionId);
-const planLimit: Record<string, number> = { free: 5, sprint: 30, pro: 50, "all-access": 50, masterclass: 100 };
+const dailyTutorLimit = 100;
 const leadInput = z.object({
   contact: z.string().trim().max(254),
   source: z.enum(["contact", "study-plan", "exam-dates", "eligibility", "part-b"]),
@@ -99,10 +99,9 @@ export function createStudentStudyController(pool: Pool, ai?: { key: string; mod
     });
   };
   async function quota(email: string) {
-    const plan = await pool.query<{ plan_id: string }>("SELECT plan_id FROM student_profiles WHERE email=$1 AND plan_expires_at>now()", [email]);
     const date = new Date().toISOString().slice(0, 10);
     const used = await pool.query<{ questions: number }>("SELECT questions FROM student_tutor_usage WHERE owner_email=$1 AND usage_date=$2", [email, date]);
-    const limit = planLimit[plan.rows[0]?.plan_id ?? "free"] ?? 5;
+    const limit = dailyTutorLimit;
     return { limit, remaining: Math.max(0, limit - (used.rows[0]?.questions ?? 0)), date };
   }
   const tutorStatus: RequestHandler = async (_req, res) => {

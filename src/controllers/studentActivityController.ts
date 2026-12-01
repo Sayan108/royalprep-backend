@@ -104,30 +104,56 @@ export function createStudentActivityController(pool: Pool) {
       ON CONFLICT (owner_email,notification_id) DO NOTHING`, [res.locals.student.email]);
     res.json({ ok: true });
   };
-  const goal: RequestHandler = async (_req, res) => {
+  const goal: RequestHandler = async (req, res) => {
     const email = res.locals.student.email as string;
-    const now = Date.now(), from = now - 366 * day, today = isoDay(now);
+    let formatter: Intl.DateTimeFormat;
+    try {
+      formatter = new Intl.DateTimeFormat("en-CA", { timeZone: typeof req.query.tz === "string" ? req.query.tz : "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" });
+    } catch {
+      res.status(422).json({ error: "Choose a valid time zone." });
+      return;
+    }
+    function localDay(time: number) {
+      const parts = formatter.formatToParts(time);
+      const part = (type: string) => parts.find(item => item.type === type)?.value;
+      return `${part("year")}-${part("month")}-${part("day")}`;
+    }
+    const now = Date.now(), from = now - 368 * day, today = localDay(now);
+    type Submitted = { time: Date; answers: Record<string, number> };
     const [practice, attempts, quizzes, mocks, events] = await Promise.all([
       pool.query<{ time: string; id: string }>("SELECT answered_at AS time,question_id AS id FROM student_practice_answers WHERE owner_email=$1 AND answered_at>=$2", [email, from]),
       pool.query<{ payload: Attempt }>("SELECT payload FROM custom_attempts WHERE owner_email=$1", [email]),
-      pool.query<{ date: string; total: number }>("SELECT challenge_date::text AS date,total FROM daily_quiz_attempts WHERE owner_email=$1 AND submitted_at IS NOT NULL", [email]),
-      pool.query<{ date: string; total: number }>("SELECT challenge_date::text AS date,total FROM daily_mock_results WHERE owner_email=$1 AND submitted_at IS NOT NULL", [email]),
-      pool.query<{ date: string; source: string; id: string; total: number }>("SELECT event_date::text AS date,source,event_id AS id,total FROM student_goal_events WHERE owner_email=$1 AND event_date>=$2", [email, isoDay(from)]),
+      pool.query<Submitted>("SELECT submitted_at AS time,answers FROM daily_quiz_attempts WHERE owner_email=$1 AND submitted_at>=$2", [email, new Date(from)]),
+      pool.query<Submitted>("SELECT submitted_at AS time,answers FROM daily_mock_results WHERE owner_email=$1 AND submitted_at>=$2", [email, new Date(from)]),
+      pool.query<{ date: string; source: string; id: string; total: number; time: Date | null }>("SELECT to_char(event_date, 'YYYY-MM-DD') AS date,source,event_id AS id,total,answered_at AS time FROM student_goal_events WHERE owner_email=$1 AND event_date>=$2", [email, isoDay(from)]),
     ]);
-    const total = new Map<string, number>();
-    function add(date: string, count: number) { total.set(date, (total.get(date) ?? 0) + count); }
-    const seen = new Set(events.rows.filter(row => row.source === "practice").map(row => row.date + ":" + row.id));
-    for (const row of events.rows) add(row.date, row.total);
-    for (const item of practice.rows) {
-      const date = isoDay(Number(item.time));
-      if (!seen.has(date + ":" + item.id)) add(date, 1);
+    const totals = new Map<string, number>();
+    const bySource: Record<string, number> = {};
+    function add(date: string, source: string, count: number) {
+      if (!count) return;
+      totals.set(date, (totals.get(date) ?? 0) + count);
+      if (date === today) bySource[source] = (bySource[source] ?? 0) + count;
     }
-    for (const { payload } of attempts.rows) if (payload.submittedAt) add(isoDay(payload.submittedAt), Object.keys(payload.answers).length);
-    for (const row of [...quizzes.rows, ...mocks.rows]) add(row.date, row.total ?? 0);
-    const target = 100;
-    let streak = 0, offset = (total.get(today) ?? 0) >= target ? 0 : 1;
-    while ((total.get(isoDay(now - offset * day)) ?? 0) >= target && offset < 366) { streak++; offset++; }
-    res.json({ done: total.get(today) ?? 0, target, streak });
+    const practiceDates = new Map(practice.rows.map(row => [isoDay(Number(row.time)) + ":" + row.id, Number(row.time)]));
+    for (const row of events.rows) {
+      const saved = row.source === "practice" ? practiceDates.get(row.date + ":" + row.id) : undefined;
+      const time = row.time?.getTime() ?? saved;
+      const source = row.source === "practice" ? "Chapter practice" : row.source === "recall" ? "Recalls" : "Fawzia sheet";
+      add(time === undefined ? row.date : localDay(time), source, row.total);
+      if (row.source === "practice") practiceDates.delete(row.date + ":" + row.id);
+    }
+    for (const time of practiceDates.values()) add(localDay(time), "Chapter practice", 1);
+    for (const { payload } of attempts.rows) if (payload.submittedAt) {
+      const source = payload.fingerprint.startsWith("grand:") ? "Grand Mock" : payload.mockId ? "Mocks" : "Custom mocks";
+      add(localDay(payload.submittedAt), source, Object.keys(payload.answers).length);
+    }
+    for (const row of quizzes.rows) add(localDay(row.time.getTime()), "Daily quiz", Object.keys(row.answers).length);
+    for (const row of mocks.rows) add(localDay(row.time.getTime()), "Daily Mock", Object.keys(row.answers).length);
+    const target = 100, done = totals.get(today) ?? 0;
+    const date = Date.parse(today + "T00:00:00Z");
+    let streak = 0, offset = done >= target ? 0 : 1;
+    while (offset < 366 && (totals.get(isoDay(date - offset * day)) ?? 0) >= target) { streak++; offset++; }
+    res.json({ done, target, streak, bySource });
   };
   return { recallProgress, recallReview, answerRecall, gradeRecall, inbox, markNotification, markInbox, goal };
 }
