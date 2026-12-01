@@ -62,12 +62,18 @@ test("migrations initialize every table and preserve data on redeployment", asyn
     await pool.query("INSERT INTO student_accounts (email) VALUES ($1)", ["student@example.com"]);
     assert.deepEqual(await migratePostgres(pool), []);
     assert.equal((await pool.query("SELECT email FROM student_accounts")).rows[0].email, "student@example.com");
+    const firstSql = (await readFile(new URL(files[0], migrationsUrl), "utf8")).replace(/\r\n/g, "\n");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    for (const sql of [firstSql, firstSql.replace(/\n/g, "\r\n")]) {
+      await pool.query("UPDATE schema_migrations SET checksum = $1 WHERE name = $2", [hash(sql), files[0].slice(0, -4)]);
+      assert.deepEqual(await migratePostgres(pool), []);
+    }
     await pool.query("ALTER TABLE student_goal_events DROP COLUMN answered_at");
     await pool.query("DELETE FROM schema_migrations WHERE name = $1", ["023_goal_event_time"]);
     assert.deepEqual(await migratePostgres(pool), ["023_goal_event_time"]);
     await pool.query("SELECT answered_at FROM student_goal_events LIMIT 0");
     assert.equal((await pool.query("SELECT email FROM student_accounts")).rows[0].email, "student@example.com");
-    await pool.query("UPDATE schema_migrations SET checksum = 'changed' WHERE name = $1", [files[0].slice(0, -4)]);
+    await pool.query("UPDATE schema_migrations SET checksum = $1 WHERE name = $2", [hash(firstSql.replace("CREATE TABLE", "CREATE TEMP TABLE")), files[0].slice(0, -4)]);
     await assert.rejects(migratePostgres(pool), /has changed since it was applied/);
   } finally {
     await pool.end();

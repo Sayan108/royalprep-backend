@@ -16,10 +16,13 @@ export async function migratePostgres(pool) {
         for (const file of files) {
             const name = file.slice(0, -4);
             const sql = await readFile(new URL(file, migrationsUrl), "utf8");
-            const checksum = createHash("sha256").update(sql).digest("hex");
+            const normalizedSql = sql.replace(/\r\n/g, "\n");
+            const hash = (text) => createHash("sha256").update(text).digest("hex");
+            const checksum = hash(normalizedSql);
+            const validChecksums = new Set([checksum, hash(sql), hash(normalizedSql.replace(/\n/g, "\r\n"))]);
             const applied = await client.query("SELECT checksum FROM schema_migrations WHERE name = $1", [name]);
             if (applied.rows[0]) {
-                if (applied.rows[0].checksum !== checksum)
+                if (!validChecksums.has(applied.rows[0].checksum))
                     throw Error(`Migration ${name} has changed since it was applied.`);
             }
             else {
