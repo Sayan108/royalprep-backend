@@ -5,6 +5,7 @@ import { logMigrations, migratePostgres } from "./migratePostgres.js";
 import { attachNotificationWebSocket } from "./realtime/notificationWebSocket.js";
 import { createResendVerificationEmail } from "./services/verificationEmail.js";
 import { z } from "zod";
+import { logger } from "./services/logger.js";
 
 const { ADMIN_PASSWORD, SESSION_SECRET, DATABASE_URL } = process.env;
 if (
@@ -84,7 +85,7 @@ const app = createApp({
   },
 });
 const port = Number(process.env.PORT ?? 4000);
-const listening = () => console.log("RoyalPrep API listening on port " + port);
+const listening = () => logger.info("server.listening", { port });
 const server = process.env.HOST
   ? app.listen(port, process.env.HOST, listening)
   : app.listen(port, listening);

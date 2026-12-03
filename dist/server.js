@@ -5,6 +5,7 @@ import { logMigrations, migratePostgres } from "./migratePostgres.js";
 import { attachNotificationWebSocket } from "./realtime/notificationWebSocket.js";
 import { createResendVerificationEmail } from "./services/verificationEmail.js";
 import { z } from "zod";
+import { logger } from "./services/logger.js";
 const { ADMIN_PASSWORD, SESSION_SECRET, DATABASE_URL } = process.env;
 if (!ADMIN_PASSWORD ||
     ADMIN_PASSWORD.length < 12 ||
@@ -41,7 +42,7 @@ await postgres.query("SELECT deleted_at FROM student_accounts LIMIT 0");
 await postgres.query("SELECT 1 FROM student_practice_answers LIMIT 0");
 await postgres.query("SELECT 1 FROM student_question_bookmarks LIMIT 0");
 await postgres.query("SELECT started_at, score, total FROM daily_quiz_attempts LIMIT 0");
-await postgres.query("SELECT started_at, total FROM daily_mock_results LIMIT 0");
+await postgres.query("SELECT started_at, total, flags FROM daily_mock_results LIMIT 0");
 await postgres.query("SELECT chapter_codes FROM daily_challenges LIMIT 0");
 await postgres.query("SELECT 1 FROM mock_blueprints LIMIT 0");
 await postgres.query("SELECT 1 FROM student_profiles LIMIT 0");
@@ -71,7 +72,6 @@ const app = createApp({
     postgres,
     studentVerificationEmail,
     tutor,
-    paidAccessEnabled: env.PAID_ACCESS_ENABLED === "true",
     billing: {
         origin: billingOrigin,
         demo: env.NODE_ENV === "development" && env.PAYMENTS_DEMO === "true",
@@ -82,7 +82,7 @@ const app = createApp({
     },
 });
 const port = Number(process.env.PORT ?? 4000);
-const listening = () => console.log("RoyalPrep API listening on port " + port);
+const listening = () => logger.info("server.listening", { port });
 const server = process.env.HOST
     ? app.listen(port, process.env.HOST, listening)
     : app.listen(port, listening);

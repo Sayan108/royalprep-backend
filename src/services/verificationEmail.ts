@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { logger } from "./logger.js";
 
 export type VerificationEmailService = {
   generateCode: () => string;
@@ -8,7 +9,8 @@ export type VerificationEmailService = {
 export const consoleVerificationEmail: VerificationEmailService = {
   generateCode: () => randomInt(0, 1_000_000).toString().padStart(6, "0"),
   sendCode: async (email, code) => {
-    console.log(`Verification code for ${email}: ${code}`);
+    // Never write verification codes or email addresses to logs.
+    logger.info("verification.email_console_delivery", { recipient: "[REDACTED]" });
   },
 };
 

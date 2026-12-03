@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import type { Pool } from "pg";
+import { logger } from "../services/logger.js";
 
 export function attachNotificationWebSocket(server: Server, pool: Pool) {
   const sockets = new Set<WebSocket>();
@@ -54,7 +55,7 @@ export function attachNotificationWebSocket(server: Server, pool: Pool) {
           if (socket.readyState === WebSocket.OPEN) socket.send(message);
       }
     } catch (error) {
-      console.error("Failed to poll notifications:", error);
+      logger.exception("websocket.notification_poll_failed", error);
     } finally {
       polling = false;
     }

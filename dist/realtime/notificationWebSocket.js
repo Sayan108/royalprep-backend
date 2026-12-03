@@ -1,4 +1,5 @@
 import { WebSocketServer, WebSocket } from "ws";
+import { logger } from "../services/logger.js";
 export function attachNotificationWebSocket(server, pool) {
     const sockets = new Set();
     const webSocketServer = new WebSocketServer({ server, path: "/ws" });
@@ -40,7 +41,7 @@ export function attachNotificationWebSocket(server, pool) {
             }
         }
         catch (error) {
-            console.error("Failed to poll notifications:", error);
+            logger.exception("websocket.notification_poll_failed", error);
         }
         finally {
             polling = false;

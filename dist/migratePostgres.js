@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
+import { logger } from "./services/logger.js";
 export async function migratePostgres(pool) {
     const migrationsUrl = new URL("../migrations/", import.meta.url);
     const files = (await readdir(migrationsUrl))
@@ -36,6 +37,7 @@ export async function migratePostgres(pool) {
     }
     catch (error) {
         await client.query("ROLLBACK");
+        logger.exception("database.migration_failed", error);
         throw error;
     }
     finally {
@@ -43,7 +45,8 @@ export async function migratePostgres(pool) {
     }
 }
 export function logMigrations(newlyApplied) {
-    console.log(newlyApplied.length
-        ? `Applied migrations: ${newlyApplied.join(", ")}.`
-        : "PostgreSQL migrations are up to date.");
+    logger.info("database.migrations_complete", {
+        appliedCount: newlyApplied.length,
+        applied: newlyApplied,
+    });
 }
